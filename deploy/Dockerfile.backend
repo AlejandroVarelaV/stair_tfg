@@ -1,0 +1,80 @@
+# =============================================================================
+# deploy/Dockerfile.backend — Multi-stage build para el backend S&P500 Analyst
+# Target: x86_64 (DigitalOcean droplet)
+#
+# Build:
+#   docker build -f deploy/Dockerfile.backend -t stair-backend:test .
+#
+# Servicios en la imagen:
+#   - FastAPI (uvicorn) en :8000
+#   - database/migrate.py (runner de migraciones, invocable desde compose)
+#
+# Volúmenes esperados en runtime:
+#   - /app/models  → directorio de modelos .pkl (subidos por scp)
+# =============================================================================
+
+# ── Stage 1: builder — instala dependencias Python ────────────────────────────
+FROM python:3.12-slim AS builder
+
+WORKDIR /build
+
+# Todos los paquetes del lockfile tienen wheels manylinux para x86_64/cp312,
+# por lo que no se necesita build-essential. Si algún paquete cae a sdist
+# (raro), añadir: apt-get install -y build-essential libpq-dev
+RUN pip install --upgrade --no-cache-dir pip
+
+# Crear venv aislado para copiarlo limpiamente al stage de runtime
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+COPY deploy/requirements.lock.txt ./requirements.lock.txt
+
+# torch==2.11.0+cpu solo existe en el índice de PyTorch (sufijo +cpu no está en PyPI)
+RUN pip install --no-cache-dir \
+    --extra-index-url https://download.pytorch.org/whl/cpu \
+    -r requirements.lock.txt
+
+
+# ── Stage 2: runtime — imagen final mínima ───────────────────────────────────
+FROM python:3.12-slim AS runtime
+
+LABEL org.opencontainers.image.title="stair-backend" \
+      org.opencontainers.image.description="S&P500 Analyst — FastAPI backend" \
+      org.opencontainers.image.source="https://github.com/stair-tfg"
+
+# Venv del builder: contiene todas las deps Python sin las herramientas de build
+COPY --from=builder /opt/venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+WORKDIR /app
+
+# Código fuente necesario en runtime.
+# data_pipeline/ incluye config/settings.yaml automáticamente.
+# database/ incluye migrate.py y las migraciones SQL.
+# NO se copia: frontend/, models/ (volumen), scripts/, docs/, tests/
+COPY api/           ./api/
+COPY data_pipeline/ ./data_pipeline/
+COPY database/      ./database/
+
+# Runtime environment
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH=/app \
+    MODEL_DIR=/app/models \
+    LOG_LEVEL=INFO
+
+EXPOSE 8000
+
+# Healthcheck usando urllib de stdlib (sin curl en la imagen).
+# --start-period=30s da tiempo a que uvicorn arranque con torch cargado.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"
+
+# 1 worker: conservador para 2 GB RAM (torch ocupa ~400 MB por proceso).
+# Para escalar: añadir --workers 2 cuando se perfile el uso real de memoria.
+# gunicorn no está en el lockfile; uvicorn soporta --workers directamente.
+CMD ["uvicorn", "api.main:app", \
+     "--host", "0.0.0.0", \
+     "--port", "8000", \
+     "--workers", "1", \
+     "--log-level", "info"]

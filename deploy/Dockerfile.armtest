@@ -1,0 +1,30 @@
+# Imagen DESECHABLE de prueba — NO usar en producción.
+# Propósito: verificar que requirements.arm.txt instala limpio en aarch64/cp312
+# y que todos los imports críticos funcionan.
+#
+# Build:
+#   docker buildx build --platform linux/arm64 --builder armbuilder \
+#     -f deploy/Dockerfile.armtest -t sp500-armtest:deps --load .
+#
+# Borrar tras validación:
+#   docker rmi sp500-armtest:deps
+
+FROM python:3.12-slim
+
+WORKDIR /app
+
+COPY deploy/requirements.arm.txt .
+
+RUN pip install --no-cache-dir \
+    --extra-index-url https://download.pytorch.org/whl/cpu \
+    -r requirements.arm.txt
+
+RUN python -c "\
+import torch, numpy, scipy, sklearn, xgboost, shap, pandas, \
+       pyarrow, statsmodels, numba, asyncpg, psycopg2, \
+       pendulum, yaml, prefect, fastapi; \
+print('IMPORTS OK', \
+      'torch', torch.__version__, \
+      'numpy', numpy.__version__, \
+      'xgboost', xgboost.__version__, \
+      'sklearn', sklearn.__version__)"

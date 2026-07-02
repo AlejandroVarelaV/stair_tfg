@@ -1,0 +1,5 @@
+# Dev-only dependencies (not needed for production runtime)
+# Install: pip install -r requirements-dev.txt
+# After installing playwright, run: python -m playwright install chromium
+playwright>=1.44
+psycopg2-binary>=2.9

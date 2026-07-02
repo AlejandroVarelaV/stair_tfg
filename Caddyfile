@@ -1,0 +1,67 @@
+# Caddyfile — reverse proxy para api.stair-tfg.me
+# HTTPS automático: Caddy obtiene/renueva certificados Let's Encrypt
+# (requisito: el registro DNS api.stair-tfg.me debe apuntar a la IP del droplet
+#  antes del primer `docker compose up`, para que el challenge HTTP-01 funcione)
+
+api.stair-tfg.me {
+
+    tls /etc/caddy/certs/origin-cert.pem /etc/caddy/certs/origin-key.pem
+
+    # ── Reverse proxy al backend ────────────────────────────────────────────
+    reverse_proxy backend:8000 {
+        health_uri      /health
+        health_interval 15s
+        health_timeout  10s
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Real-IP {remote_host}
+    }
+
+    # ── Cabeceras de seguridad ──────────────────────────────────────────────
+    header {
+        # HSTS: el navegador fuerza HTTPS durante 1 año (incluye subdominios)
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+
+        # Impide que esta API se cargue en iframes de orígenes externos
+        X-Frame-Options "DENY"
+
+        # Previene MIME-type sniffing
+        X-Content-Type-Options "nosniff"
+
+        # Evitar filtraciones del Referrer fuera del origen
+        Referrer-Policy "strict-origin-when-cross-origin"
+
+        # Ocultar la cabecera Server (no revelar Caddy/versión)
+        -Server
+
+        # Content-Security-Policy: comentado porque la API sirve JSON puro y
+        # /docs (Swagger UI) necesita inline scripts. Activar solo si se sirve
+        # HTML propio.
+        # Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
+    }
+
+    # ── CORS ────────────────────────────────────────────────────────────────
+    # NO configurar CORS aquí: FastAPI ya lo gestiona con ALLOWED_ORIGINS.
+    # Duplicar CORS en Caddy causaría cabeceras dobles y errores en el cliente.
+
+    # ── Rate limiting ────────────────────────────────────────────────────────
+    # El rate limiting nativo requiere el módulo `caddy-ratelimit`, que NO viene
+    # en la imagen oficial `caddy:2`. Para activarlo:
+    #   1. Construir Caddy con xcaddy:
+    #      xcaddy build --with github.com/mholt/caddy-ratelimit
+    #   2. Usar esa imagen personalizada en docker-compose.yml
+    #   3. Descomentar y ajustar:
+    # rate_limit {
+    #     zone api_zone {
+    #         key    {remote_host}
+    #         events 100
+    #         window 1m
+    #     }
+    # }
+
+    # ── Logging ─────────────────────────────────────────────────────────────
+    log {
+        output stdout
+        format json
+        level  INFO
+    }
+}

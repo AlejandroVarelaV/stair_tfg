@@ -1,0 +1,149 @@
+# =============================================================================
+# data_pipeline/config/settings.yaml
+# Configuración central del pipeline de datos financieros.
+# =============================================================================
+
+# ── Base de datos ─────────────────────────────────────────────────────────────
+database:
+  schema: public
+  table_features: market_features
+  table_pipeline_runs: pipeline_runs
+  table_validation: cross_source_validation
+
+# ── Fuentes de datos ──────────────────────────────────────────────────────────
+data_sources:
+  alphavantage:
+    base_url: "https://www.alphavantage.co/query"
+    timeout_seconds: 30
+  fred:
+    start_date_fallback: "2000-01-01"
+    # Series FRED usadas para calcular el yield spread 10Y-3M.
+    # GS10  : 10-Year Treasury Constant Maturity Rate (% p.a.)
+    # TB3MS : 3-Month Treasury Bill Secondary Market Rate (% p.a.)
+    series:
+      - id: "GS10"
+        name: "rate_10y"
+      - id: "TB3MS"
+        name: "rate_3m"
+
+# ── Features ──────────────────────────────────────────────────────────────────
+features:
+  volatility_windows: [5, 10, 21, 63]
+  momentum_windows:   [5, 10, 21, 63, 126, 252]
+
+# ── Sentimiento ───────────────────────────────────────────────────────────────
+# Señales de sentimiento de mercado: VIX (FRED) + noticias (AlphaVantage).
+# Desactivar con enabled: false para ejecutar el pipeline sin consumir cuota AV.
+sentiment:
+  enabled: true
+
+  # Tickers de componentes del SPY usados como términos de búsqueda
+  # en la API de noticias de AlphaVantage. Actualizar periódicamente.
+  component_tickers:
+    - "AAPL"    # Apple Inc.
+    - "MSFT"    # Microsoft Corporation
+    - "NVDA"    # NVIDIA Corporation
+    - "AMZN"    # Amazon.com Inc.
+    - "META"    # Meta Platforms Inc.
+    - "GOOGL"   # Alphabet Inc. (Class A)
+    - "TSLA"    # Tesla Inc.
+    - "AVGO"    # Broadcom Inc.
+    - "BRK.B"   # Berkshire Hathaway (Class B)
+    - "LLY"     # Eli Lilly and Company
+
+  # Límite de llamadas a AlphaVantage por ejecución.
+  # En modo operativo (historical_mode=False) basta con 1 (una sola llamada
+  # devuelve hasta 1000 artículos recientes sin time_from).
+  # Subir a >1 solo con plan Premium para backfill histórico.
+  max_av_requests: 1
+
+  # ── Finnhub (segunda fuente de noticias, gratis) ──────────────────────
+  finnhub:
+    base_url: "https://finnhub.io/api/v1"
+    enabled: true
+    # Llamadas por ejecución del pipeline. Cada llamada cubre ~10 días.
+    # 3 llamadas = backfill de ~30 días en cold start.
+    max_requests_per_run: 3
+    # Días naturales hacia atrás en primera carga (cold start).
+    historical_backfill_days: 30
+
+  # ── GDELT (tercera fuente: histórico 2015+, vía BigQuery) ────────────
+  gdelt:
+    enabled: true
+    # Project ID de GCP (se puede sobreescribir con GOOGLE_CLOUD_PROJECT en .env)
+    bq_project_id: ""
+    gkg_table: "gdelt-bq.gdeltv2.gkg_partitioned"
+    # Límite de bytes por query antes de lanzar GdeltCostExceededError.
+    # 50 GB cubre holgadamente el fetch diario de 7 días (~3.5 GB reales).
+    # El script de backfill usa su propio límite más alto (350 GB/año).
+    max_bytes_per_run: 50_000_000_000
+    # Ventana de lookback para el fetch incremental diario.
+    # 7 días cubre el lag de indexación de GDELT (24-72h típicos).
+    historical_lookback_days: 7
+    # Whitelist de dominios financieros de alta calidad.
+    # Reduce el volumen de artículos irrelevantes y mejora la señal.
+    financial_sources:
+      - "reuters.com"
+      - "bloomberg.com"
+      - "wsj.com"
+      - "ft.com"
+      - "marketwatch.com"
+      - "cnbc.com"
+      - "nytimes.com"
+      - "forbes.com"
+      - "businessinsider.com"
+      - "seekingalpha.com"
+      - "barrons.com"
+      - "investors.com"
+      - "thestreet.com"
+      - "morningstar.com"
+      - "fool.com"
+      - "zerohedge.com"
+      - "yahoo.com"
+    # Temas GDELT V2Themes que indican contenido financiero relevante.
+    themes_filter:
+      - "ECON_STOCKMARKET"
+      - "BUS_STOCK_MARKET"
+      - "ECON_MONETARY_RELATIONS"
+
+  # Forward-fill máximo para noticias (días): si un día no tiene
+  # noticias, se propaga el score del día anterior hasta este límite.
+  news_ffill_limit: 1
+
+  # Forward-fill máximo para el VIX (días): cubre fines de semana y
+  # festivos en los que FRED no publica datos.
+  vix_ffill_limit: 5
+
+# ── Optuna — optimización de hiperparámetros ──────────────────────────────────
+optuna:
+  # Concurrencia máxima de jobs Optuna activos en todo el sistema.
+  # El servidor del TFG no está preparado para más de 2 jobs CPU-bound simultáneos.
+  max_concurrent_global: 2
+
+  # Concurrencia máxima por session_id (un usuario no puede lanzar dos estudios a la vez).
+  max_concurrent_per_session: 1
+
+  # Número de trials por defecto si no se especifica en el request.
+  default_n_trials: 50
+
+  # Hard cap: el frontend no puede solicitar más de este número de trials.
+  max_n_trials: 100
+
+  # Timeout por estudio en minutos. Cualquier estudio que lo supere
+  # se marca como 'timeout' y reporta el mejor Sharpe hasta ese momento.
+  study_timeout_minutes: 60
+
+  # Timeout por trial individual en segundos.
+  # Un trial que exceda este tiempo se marca como PRUNED por Optuna.
+  trial_timeout_seconds: 300
+
+  # Schema PostgreSQL donde Optuna crea sus tablas internas (migración 019).
+  storage_schema: "optuna_studies"
+
+  # Modelos elegibles para optimización via Optuna en este PR.
+  # LSTM/GRU requieren GPU. Ridge/Lasso usan mini-grid interno.
+  supported_models:
+    - "xgboost"
+    - "xgboost_clf"
+    - "random_forest"
+    - "random_forest_clf"

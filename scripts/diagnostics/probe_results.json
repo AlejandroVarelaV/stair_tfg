@@ -1,0 +1,104 @@
+{
+  "test1_minimal": {
+    "http_status": 200,
+    "keys": [
+      "items",
+      "sentiment_score_definition",
+      "relevance_score_definition",
+      "feed"
+    ],
+    "feed_count": 50,
+    "Information": "",
+    "Note": "",
+    "Error": "",
+    "sample_article": {
+      "title": "SPDR S&P 500 ETF Trust",
+      "url": "https://www.tradingview.com/symbols/VANTAGE-SPY/ideas/page-11/",
+      "time_published": "20260530T034348",
+      "authors": [],
+      "summary": "The article discusses various trading ideas and analyses for the SPDR S&P 500 ETF Trust (SPY), with a focus on bearish sentiments following a recent rally. Traders offer insights ranging from technical analysis and economic data impacts to options strategies and market structure interpretations. Many analyses suggest a potential for further downside, emphasizing the importance of key support and resistance levels.",
+      "banner_image": "https://s3-symbol-logo.tradingview.com/spdr-sandp500-etf-tr--big.svg",
+      "source": "TradingView",
+      "category_within_source": "General",
+      "source_domain": "TradingView",
+      "topics": [
+        {
+          "topic": "financial_markets",
+          "relevance_score": "1.000000"
+        },
+        {
+          "topic": "economy_macro",
+          "relevance_score": "0.905589"
+        }
+      ],
+      "overall_sentiment_score": -0.247255,
+      "overall_sentiment_label": "Somewhat-Bearish",
+      "ticker_sentiment": [
+        {
+          "ticker": "SPY",
+          "relevance_score": "1.000000",
+          "ticker_sentiment_score": "-0.240026",
+          "ticker_sentiment_label": "Somewhat-Bearish"
+        }
+      ]
+    }
+  },
+  "test2_historical": {
+    "http_status": 200,
+    "keys": [
+      "items",
+      "sentiment_score_definition",
+      "relevance_score_definition",
+      "feed"
+    ],
+    "feed_count": 0,
+    "Information": "",
+    "Note": "",
+    "Error": "",
+    "sample_article": null
+  },
+  "test3_volume": {
+    "http_status": 200,
+    "keys": [
+      "items",
+      "sentiment_score_definition",
+      "relevance_score_definition",
+      "feed"
+    ],
+    "feed_count": 448,
+    "Information": "",
+    "Note": "",
+    "Error": "",
+    "sample_article": {
+      "title": "SPDR S&P 500 ETF Trust",
+      "url": "https://www.tradingview.com/symbols/VANTAGE-SPY/ideas/page-11/",
+      "time_published": "20260530T034348",
+      "authors": [],
+      "summary": "The article discusses various trading ideas and analyses for the SPDR S&P 500 ETF Trust (SPY), with a focus on bearish sentiments following a recent rally. Traders offer insights ranging from technical analysis and economic data impacts to options strategies and market structure interpretations. Many analyses suggest a potential for further downside, emphasizing the importance of key support and resistance levels.",
+      "banner_image": "https://s3-symbol-logo.tradingview.com/spdr-sandp500-etf-tr--big.svg",
+      "source": "TradingView",
+      "category_within_source": "General",
+      "source_domain": "TradingView",
+      "topics": [
+        {
+          "topic": "financial_markets",
+          "relevance_score": "1.000000"
+        },
+        {
+          "topic": "economy_macro",
+          "relevance_score": "0.910547"
+        }
+      ],
+      "overall_sentiment_score": -0.212971,
+      "overall_sentiment_label": "Somewhat-Bearish",
+      "ticker_sentiment": [
+        {
+          "ticker": "SPY",
+          "relevance_score": "1.000000",
+          "ticker_sentiment_score": "-0.225823",
+          "ticker_sentiment_label": "Somewhat-Bearish"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,77 @@
+# =============================================================================
+# .dockerignore — excluye del build context lo que NO va en las imágenes Docker
+# Aplica a todos los Dockerfiles del repo (build context = raíz del repo)
+# =============================================================================
+
+# ── Entornos virtuales Python (los más pesados) ──────────────────────────────
+venv/
+.venv/
+
+# ── Historial git ─────────────────────────────────────────────────────────────
+.git/
+.gitignore
+
+# ── Frontend (va a Vercel, no al backend) ─────────────────────────────────────
+frontend/
+
+# ── Modelos .pkl (se suben al droplet por scp, son un volumen en runtime) ────
+models/
+**/*.pkl
+
+# ── Tests (no van a producción) ───────────────────────────────────────────────
+data_pipeline/tests/
+.pytest_cache/
+pytest.ini
+
+# ── Logs y exportaciones ──────────────────────────────────────────────────────
+logs/
+**/*.log
+exports/
+
+# ── Documentación ─────────────────────────────────────────────────────────────
+docs/
+**/*.zip
+**/*.docx
+**/*.xlsx
+**/*.pdf
+
+# ── Secretos y configuración local ───────────────────────────────────────────
+.env
+.env.*
+env.example
+env.example:Zone.Identifier
+.ssh_keys/
+*.Zone.Identifier
+**/*.Zone.Identifier
+
+# ── Artefactos de deploy (mantener requirements.lock.txt) ────────────────────
+deploy/crear_VM
+deploy/vm_log.txt
+deploy/requirements.arm.txt
+deploy/freeze.x86.txt
+deploy/Dockerfile.armtest
+
+# ── Ficheros de requirements descartados (solo se usa deploy/requirements.lock.txt) ──
+requirements.txt
+requirements-dev.txt
+
+# ── Bytecode Python ───────────────────────────────────────────────────────────
+**/__pycache__
+**/*.pyc
+**/*.pyo
+
+# ── Ficheros de IDE / sistema ─────────────────────────────────────────────────
+.claude/
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# ── Documentos sueltos en la raíz ────────────────────────────────────────────
+/*.md
+/PLAN_*.md
+/AUDIT*.md
+/STATUS.md
+/PRD.md
+/README.md
+/STARTUP.md

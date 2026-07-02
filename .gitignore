@@ -1,0 +1,37 @@
+# Secrets / entorno
+.env
+.env.*
+!*.example
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Node / Next
+node_modules/
+.next/
+tsconfig.tsbuildinfo
+
+# Datos y modelos (se regeneran localmente, no se publican)
+*.pkl
+*.csv
+*.tsv
+*.xlsx
+*.parquet
+*.db
+*.sqlite
+*.dump
+*.zip
+exports/
+logs/
+*.log
+
+# OS / WSL
+*:Zone.Identifier
+.DS_Store

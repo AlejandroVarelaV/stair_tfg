@@ -1,0 +1,1180 @@
+{
+  "modelos": {
+    "indexTitle": "Models",
+    "indexSubtitle": "Each family is a playing card. Click to see its performance by horizon and hyperparameters.",
+    "backToModels": "Back to models",
+    "openDetail": "Open {name} detail",
+    "modelLabel": "Model",
+    "globalBestLabel": "Global best model",
+    "dirAccLabel": "Directional accuracy",
+    "sharpeOosLabel": "Sharpe OOS",
+    "trainedHorizons": "Trained horizons",
+    "noMetrics": "No metrics yet",
+    "performanceTitle": "Performance by horizon",
+    "performanceDescription": "Out-of-sample metrics evaluated with temporal cross-validation. Shorter horizons are easier to get right in the near term, but the 21-day model can capture more stable trends.",
+    "metadataTitle": "Technical information",
+    "technicalInfo": "Model details",
+    "className": "Class",
+    "taskType": "Task type",
+    "requiresSequences": "Requires sequences",
+    "defaultParams": "Default hyperparameters",
+    "noParams": "This model has no configurable hyperparameters.",
+    "yes": "Yes",
+    "no": "No",
+    "ctaPredict": "Predict with this model",
+    "families": {
+      "baseline_mean": "Baseline (mean)",
+      "ridge": "Ridge",
+      "lasso": "Lasso",
+      "random_forest": "Random Forest",
+      "xgboost": "XGBoost",
+      "lstm": "LSTM",
+      "gru": "GRU",
+      "random_forest_clf": "Random Forest (Class.)",
+      "xgboost_clf": "XGBoost (Class.)",
+      "stacking_clf": "Stacking (Class.)"
+    },
+    "horizon": {
+      "titleLong": "Horizon {h} day/s",
+      "notTrained": "No training available for this horizon.",
+      "dirAcc": "Directional accuracy",
+      "sharpeOos": "Sharpe OOS",
+      "bAndH": "B&H",
+      "trainedAt": "Trained on",
+      "trainSamples": "Training samples",
+      "calibration": "Probability calibration",
+      "brierRaw": "Brier (raw)",
+      "brierCalibrated": "Brier (calibrated)",
+      "brierDelta": "Δ Brier"
+    },
+    "error": {
+      "title": "Error loading models",
+      "description": "Could not retrieve model information. Retry or check the backend."
+    },
+    "granularityLabel": "Granularity",
+    "granularity": {
+      "daily": "Daily",
+      "weekly": "Weekly",
+      "monthly": "Monthly"
+    },
+    "taskBadge": {
+      "regression": "Reg.",
+      "classification": "Clf."
+    },
+    "badges": {
+      "hpo": "HPO",
+      "base": "Base",
+      "calibrated": "Calibrated",
+      "lowSignal": "Weak signal",
+      "degenerate": "No signal"
+    },
+    "metricNames": {
+      "directional_accuracy": "Directional accuracy",
+      "mae": "MAE",
+      "rmse": "RMSE",
+      "r2": "R²",
+      "roc_auc": "AUC-ROC",
+      "mcc": "MCC",
+      "brier_score": "Brier",
+      "sharpe_ratio_oos": "OOS Sharpe"
+    },
+    "tiebreaker": {
+      "secondCriterion": "tiebreaker criterion",
+      "explanation": "When two models tie on directional accuracy, the tiebreaker is {metric} ({citation})."
+    },
+    "byPeriod": {
+      "title": "Performance by period",
+      "description": "How the model behaves across different market regimes and calendar years. Useful to spot where the model shines or fails. Horizon fixed to 21 days for better statistical stability.",
+      "subtitle": "{count} periods analyzed",
+      "empty": "No period data for this model.",
+      "bestForModel": "Best period for this model",
+      "filter": {
+        "regime": "Regimes",
+        "annual": "Annual"
+      },
+      "col": {
+        "period": "Period",
+        "range": "Range",
+        "dirAcc": "Dir. accuracy",
+        "nPreds": "N preds"
+      },
+      "note": {
+        "regime": "Regimes manually defined by market phases. Captures how the model behaves under extreme conditions (crisis, recovery).",
+        "annual": "Calendar years. Captures how the model evolves over time."
+      },
+      "labels": {
+        "2016": "2016",
+        "2017": "2017",
+        "2018": "2018",
+        "2019": "2019",
+        "2020": "2020",
+        "2021": "2021",
+        "2022": "2022",
+        "2023": "2023",
+        "2024": "2024",
+        "2025": "2025",
+        "2026": "2026",
+        "long_bull": "Bull market 2009-2020",
+        "covid_crash": "COVID-19 crash",
+        "post_covid_bull": "Post-COVID recovery",
+        "fed_bear": "Fed bear market 2022",
+        "recovery_2023": "2023 recovery",
+        "current": "Current (2024-26)"
+      },
+      "error": {
+        "title": "Error loading periods",
+        "description": "Could not load period data. Retry or check the backend."
+      }
+    },
+    "featureImportance": {
+      "title": "Feature importance",
+      "description": "How much each variable influences the model's predictions. The method varies by family: SHAP (Shapley) for tree-based, normalized coefficients for linear models, and explicit reference for the baseline.",
+      "dailyNote": "SHAP values correspond to the daily model (daily granularity).",
+      "subtitleShap": "Top {count} features by SHAP importance",
+      "subtitleLinear": "Top {count} features by normalized |coef_|",
+      "noteShap": "Mean absolute values (mean |SHAP|) over cross-validation folds. Higher = the feature contributes more information.",
+      "noteLinear": "Absolute coefficients of the trained model, normalized to the maximum. Higher = more weight in the regression. For Lasso, features with coefficient exactly 0 (automatic selection) are hidden.",
+      "subtitlePermutation": "Top {count} features by permutation importance",
+      "notePermutation": "For each feature, its column is shuffled 5 times and the model's degradation is measured. Greater degradation = more important feature. Values normalized to the maximum. Only computed on the last walk-forward fold for computational cost.",
+      "stacking": {
+        "title": "Compound explainability not implemented",
+        "description": "The stacking model combines predictions from several base models with a meta-classifier. Rigorous explainability would require decomposing each base learner's contribution weighted by the meta-model's weights, a non-trivial task outside the scope of this thesis. For an approximate explanation, consider looking at SHAP importance of base models individually (random_forest_clf and xgboost_clf)."
+      },
+      "noFeatures": {
+        "title": "Null model: no features",
+        "description": "This model always predicts the historical mean of past returns. By construction it uses no features: it is the minimum reference against which models with features are compared. If advanced models do not beat it, that constitutes evidence in favor of the efficient market hypothesis."
+      },
+      "lassoCollapsed": {
+        "title": "Lasso has zeroed out all features",
+        "description": "With the current alpha, Lasso has driven all coefficients to 0. Equivalent to predicting the historical mean. This is the extreme behavior of automatic feature selection (Tibshirani 1996): when signal is weak, Lasso collapses to baseline."
+      },
+      "notSupported": {
+        "title": "Explainability not available",
+        "description": "Explainability has not yet been implemented for this model. Recurrent networks (LSTM/GRU) require permutation importance or integrated gradients. Stacking requires weighted decomposition of the base models."
+      },
+      "empty": {
+        "title": "No data",
+        "description": "This model has no feature importance computed yet. Retrain it and come back."
+      },
+      "error": {
+        "title": "Error loading importance",
+        "description": "Could not load the data. Retry or check the backend."
+      }
+    },
+    "optimization": {
+      "panelTitle": "Hyperparameter optimization",
+      "intro": "Run Optuna optimization ({trials} trials, ~30 min) for {model} h={h}.",
+      "launch": "Launch optimization",
+      "launching": "Launching job…",
+      "launchError": "Failed to launch optimization.",
+      "bestSharpe": "Best Sharpe:",
+      "elapsed": "Elapsed:",
+      "remaining": "Remaining:",
+      "doneHint": "Retrain the model to apply the new hyperparameters.",
+      "cancel": "Cancel",
+      "newOptimization": "New optimization"
+    },
+    "metricsDisclaimer": "Metrics shown are <strong>out-of-sample (OOS)</strong> over the last year. Sharpe ratios are computed on walk-forward OOS signals. Change the broker in <a href=\"/simulacion\" class=\"underline\">/simulacion</a> to see the exact impact for your case.",
+    "oosNote": "OOS: computed on data the model never saw during training, so the numbers are not inflated by overfitting.",
+    "optuna": {
+      "sectionTitle": "Optuna Optimization",
+      "sectionSubtitle": "Model: {model} · {gran} · h={h} · Objective: OOS Sharpe",
+      "studyState": "Existing study",
+      "accumulated": "Accumulated trials",
+      "bestSharpe": "Best Sharpe",
+      "sessionProgress": "{done}/{total} (this session)",
+      "studyTotal": "Total accumulated: {n}",
+      "elapsed": "Elapsed:",
+      "remaining": "Remaining:",
+      "cancel": "Cancel",
+      "nTrialsLabel": "Trials to run",
+      "recommended50": "50 = recommended",
+      "launch": "Launch {n} trials",
+      "addTrials": "Add {n} more trials",
+      "launching": "Launching…",
+      "launchError": "Could not launch optimization.",
+      "restart": "Start from scratch",
+      "restartTitle": "Delete all accumulated trials and start a new study",
+      "doneHint": "Optimization complete. Retrain the model from /predecir to apply the optimized hyperparameters.",
+      "timeoutHint": "Optimization exceeded time limit. Best Sharpe reached is reported.",
+      "horizonLabel": "Horizon",
+      "convergenceTitle": "Study convergence",
+      "bestParamsTitle": "Optimized hyperparameters",
+      "noParams": "No optimized hyperparameters yet for {model}. Launch an optimization above."
+    }
+  },
+  "common": {
+    "tutorial": "Tutorial",
+    "directAccess": "Skip ahead",
+    "retry": "Try again",
+    "loading": "Loading",
+    "error": "An error occurred",
+    "empty": "No data",
+    "predict": "Predict",
+    "languageToggle": "Language",
+    "languages": {
+      "es": "Spanish",
+      "en": "English",
+      "gl": "Galician"
+    }
+  },
+  "nav": {
+    "datos": "Data",
+    "modelos": "Models",
+    "predecir": "Predict",
+    "simulacion": "Simulation",
+    "openMenu": "Open navigation menu",
+    "closeMenu": "Close navigation menu"
+  },
+  "theme": {
+    "switchToLight": "Switch to light theme",
+    "switchToDark": "Switch to dark theme"
+  },
+  "locale": {
+    "switchTo": "Switch language to {next}"
+  },
+  "datos": {
+    "title": "Data",
+    "indexTitle": "Markets",
+    "indexSubtitle": "Select a market to view its detailed analysis.",
+    "backToMarkets": "Back to markets",
+    "subtitle": "Detailed inspection of market data: variables, quality, statistical tests and sentiment.",
+    "ctaPredict": "Predict",
+    "markets": {
+      "spy": "S&P 500",
+      "qqq": "Nasdaq-100",
+      "iwm": "Russell 2000",
+      "ewp": "IBEX 35",
+      "currentMarket": "Market",
+      "openDetail": "Open {name} analysis"
+    },
+    "overview": {
+      "title": "Overview",
+      "description": "Basic metrics of the price series. Adjust the time window with the slider or presets.",
+      "rangeLabel": "From {start} to {end} · ~{years} years",
+      "sliderLabel": "Window start date",
+      "preset": {
+        "1y": "1Y",
+        "5y": "5Y",
+        "10y": "10Y",
+        "20y": "20Y",
+        "max": "Max"
+      },
+      "records": "Records",
+      "dateRange": "Range",
+      "frequency": "Frequency",
+      "lastPrice": "Last close",
+      "totalReturn": "Cumulative return",
+      "rangeHL": "Low – High",
+      "error": {
+        "title": "Could not load prices",
+        "description": "Failed to fetch the price series. Try again or check the backend."
+      },
+      "granularity": {
+        "daily": "Daily",
+        "weekly": "Weekly",
+        "monthly": "Monthly",
+        "annually": "Annually"
+      },
+      "granularityLabel": "Granularity"
+    },
+    "features": {
+      "title": "Variables & features",
+      "description": "ML features computed by the pipeline (volatility windows, momentum, and macro spread).",
+      "col": {
+        "feature": "Feature",
+        "description": "Description",
+        "lastValue": "Last value"
+      },
+      "error": {
+        "title": "Error loading features",
+        "description": "Could not retrieve the features."
+      },
+      "categories": {
+        "volatility_rolling": {
+          "title": "Rolling Volatility",
+          "description": "Annualised std dev of log-returns over 5 to 252-day windows."
+        },
+        "momentum_rolling": {
+          "title": "Rolling Momentum",
+          "description": "Cumulative return over 5 to 252-day windows."
+        },
+        "momentum_technical": {
+          "title": "Technical Momentum",
+          "description": "Calendar-named returns (1–12 months) and momentum acceleration."
+        },
+        "trend_oscillators": {
+          "title": "Trend & Oscillators",
+          "description": "MACD, RSI, moving averages, Bollinger Bands and volatility regime."
+        },
+        "vix": {
+          "title": "VIX Signals",
+          "description": "Indicators derived from the CBOE Volatility Index (VIX)."
+        },
+        "macro": {
+          "title": "Macro",
+          "description": "Interest rates, yield curve spread, fixed income and commodities."
+        },
+        "seasonal": {
+          "title": "Seasonal",
+          "description": "Calendar effects and monthly seasonality."
+        }
+      },
+      "subtitle": "Latest value of each ML feature computed by the pipeline. Use the date selector to explore the history.",
+      "dateLabel": "Date",
+      "variables": "variables",
+      "empty": "No feature data available for this asset in the requested window."
+    },
+    "featureNames": {
+      "vol_5d": "Realised Volatility (5 days)",
+      "vol_10d": "Realised Volatility (10 days)",
+      "vol_21d": "Realised Volatility (21 days, ~1 month)",
+      "vol_63d": "Realised Volatility (63 days, ~1 quarter)",
+      "vol_126d": "Realised Volatility (126 days, ~6 months)",
+      "vol_252d": "Realised Volatility (252 days, ~1 year)",
+      "momentum_5d": "Momentum (5 days)",
+      "momentum_10d": "Momentum (10 days)",
+      "momentum_21d": "Momentum (21 days)",
+      "momentum_63d": "Momentum (63 days)",
+      "momentum_126d": "Momentum (126 days)",
+      "momentum_252d": "Momentum (252 days)",
+      "mom_1m": "1-Month Return",
+      "mom_3m": "3-Month Return",
+      "mom_6m": "6-Month Return",
+      "mom_12m": "12-Month Return",
+      "mom_accel": "Momentum Acceleration",
+      "macd_histogram": "Normalised MACD",
+      "rsi_14": "RSI 14",
+      "is_bull_regime": "Bull Regime",
+      "dist_sma50": "Dist. SMA 50",
+      "dist_sma200": "Dist. SMA 200",
+      "dist_to_rolling_high": "Dist. to 252d High",
+      "rolling_drawdown_3m": "3-Month Drawdown",
+      "bb_position": "Bollinger Position",
+      "vol_zscore": "Volatility Z-Score",
+      "vol_ratio_6m": "Vol Ratio 6M",
+      "vol_change_21d": "Vol Change 21d",
+      "vix_level": "VIX Level",
+      "vix_above_20": "VIX > 20",
+      "vix_above_30": "VIX > 30",
+      "vix_ratio_6m": "VIX Ratio 6M",
+      "vix_change_21d": "VIX Change 21d",
+      "yield_spread_10y3m": "10Y–3M Treasury Spread",
+      "fed_funds_rate": "Fed Funds Rate",
+      "fed_funds_change_21d": "Fed Funds Change 21d",
+      "fed_raising_cycle": "Fed Hiking Cycle",
+      "tlt_return_21d": "TLT Return 21d",
+      "gld_close_norm": "Gold Z-Score (GLD)",
+      "is_january": "Is January",
+      "is_december": "Is December",
+      "is_may_to_october": "May–Oct.",
+      "month_of_year": "Month of Year",
+      "prev_day_was_down": "Prev. Day Down"
+    },
+    "stats": {
+      "title": "Statistical tests",
+      "description": "Tests on log-returns: stationarity (ADF, KPSS), normality (Jarque-Bera) and descriptives.",
+      "conclusion": "Combined conclusion",
+      "series": "Series",
+      "nObs": "Observations",
+      "stationary": "Stationary",
+      "nonStationary": "Non-stationary",
+      "normal": "Normal",
+      "nonNormal": "Non-normal",
+      "descriptive": "Descriptives",
+      "mean": "Mean",
+      "std": "Std dev",
+      "min": "Min",
+      "max": "Max",
+      "skewness": "Skewness",
+      "kurtosis": "Kurtosis (excess)",
+      "error": {
+        "title": "Error loading tests",
+        "description": "Could not retrieve the statistical tests."
+      }
+    },
+    "quality": {
+      "title": "Data quality",
+      "description": "Nulls per feature and outliers detected on the log-return series.",
+      "nullsTitle": "Nulls per feature (last year)",
+      "nullsClean": "No nulls in the analyzed window.",
+      "outliersTitle": "Outliers in log-returns",
+      "method": "Method",
+      "seeDates": "See dates",
+      "more": "more"
+    },
+    "granularity": {
+      "title": "Time granularity",
+      "description": "Filter data by weekday or aggregate into periods.",
+      "opt": {
+        "all": "All",
+        "mon": "Monday",
+        "tue": "Tuesday",
+        "wed": "Wednesday",
+        "thu": "Thursday",
+        "fri": "Friday",
+        "weekly": "Weekly",
+        "monthly": "Monthly",
+        "yearly": "Yearly"
+      },
+      "recordsResult": "Result: {n} records after applying the filter.",
+      "smallSampleWarning": "Small sample ({n} < {threshold}). Statistical tests may be unreliable."
+    },
+    "sentiment": {
+      "title": "Sentiment",
+      "description": "Market sentiment indicators and qualitative distribution.",
+      "vixScoreChart": "VIX-derived score (last 6 months)",
+      "distribution": "Distribution by category",
+      "fear": "Fear",
+      "neutral": "Neutral",
+      "greed": "Greed",
+      "companies": {
+        "title": "Sentiment by company",
+        "subtitle": "News impact on top ETF holdings · last 7 days",
+        "showMore": "Show top 50",
+        "showLess": "Show less",
+        "weightLabel": "Weight",
+        "articlesLabel": "articles",
+        "noArticles": "No recent news",
+        "updatedAt": "Holdings updated",
+        "labels": {
+          "positive": "Positive",
+          "neutral": "Neutral",
+          "negative": "Negative",
+          "none": "No data"
+        }
+      },
+      "error": {
+        "title": "Error loading sentiment",
+        "description": "Could not retrieve the sentiment series."
+      }
+    }
+  },
+  "lupa": {
+    "enable": "Enable explanations",
+    "disable": "Disable explanations",
+    "actualidad": {
+      "central": "Closing price for the latest available day and percent change vs. the previous day. The faint chart in the background shows the last ~22 sessions.",
+      "sentiment": "Numerical sentiment score, derived from the VIX and recent news. Ranges from very negative (-1) to very positive (+1).",
+      "bestModel": "Predictor model with the highest historical directional accuracy (percentage of times it correctly predicts whether the next move is up or down). The 'h' horizon indicates how many days ahead it predicts. Click to view model details.",
+      "return30d": "Cumulative return over the last month of trading (current close vs. close ~22 sessions ago).",
+      "volatility": "Standard deviation of daily returns, annualized (sqrt(252)). Measures price fluctuation."
+    },
+    "datos": {
+      "records": "Total number of records (trading sessions) in the analyzed window.",
+      "dateRange": "First and last available dates in the series.",
+      "frequency": "Native granularity of the series. Daily = one observation per trading day.",
+      "lastPrice": "Latest available closing price.",
+      "totalReturn": "Cumulative return of the ticker from the selected start date to today. Updates with the slider.",
+      "rangeHL": "Minimum and maximum intraday values in the selected window.",
+      "smallSample": "With a small sample, statistical tests lose power: they may miss real effects (false negatives) or overreact to noise. As a rule of thumb, ~50 observations is the minimum reasonable for asymptotic tests like ADF/KPSS.",
+      "features": {
+        "vol_5d": "Standard deviation of log-returns over a 5-day rolling window, annualised.",
+        "vol_10d": "Realised volatility over 10 days, annualised.",
+        "vol_21d": "Realised volatility over 21 days (~1 trading month), annualised.",
+        "vol_63d": "Realised volatility over 63 days (~1 quarter), annualised.",
+        "vol_126d": "Realised volatility over 126 days (~6 months), annualised.",
+        "vol_252d": "Realised volatility over 252 days (~1 year), annualised.",
+        "momentum_5d": "Cumulative return over the last 5 trading days.",
+        "momentum_10d": "Cumulative return over the last 10 trading days.",
+        "momentum_21d": "Cumulative return over the last 21 trading days.",
+        "momentum_63d": "Cumulative return over the last 63 trading days.",
+        "momentum_126d": "Cumulative return over the last 126 trading days.",
+        "momentum_252d": "Cumulative return over the last 252 trading days.",
+        "mom_1m": "Cumulative return over the last calendar month (~21 sessions).",
+        "mom_3m": "Cumulative return over the last 3 calendar months (~63 sessions).",
+        "mom_6m": "Cumulative return over the last 6 calendar months (~126 sessions).",
+        "mom_12m": "Cumulative return over the last 12 calendar months (~252 sessions).",
+        "mom_accel": "Difference between 3-month and 12-month momentum. Positive = recent momentum exceeds long-term.",
+        "macd_histogram": "(EMA 12 – EMA 26) / closing price. Dimensionless normalised MACD.",
+        "rsi_14": "Wilder's RSI over 14 periods. Range [0, 100]. RSI > 70 = overbought; < 30 = oversold.",
+        "is_bull_regime": "Binary indicator: 1 if the closing price is above the 200-session SMA.",
+        "dist_sma50": "(Price – SMA 50) / SMA 50. Relative distance to the 50-session moving average.",
+        "dist_sma200": "(Price – SMA 200) / SMA 200. Relative distance to the 200-session moving average.",
+        "dist_to_rolling_high": "(Price – 252-session high) / high. Always ≤ 0; 0 = new 52-week high.",
+        "rolling_drawdown_3m": "(63d low – 63d high) / 63d high. Maximum drawdown within the quarterly window.",
+        "bb_position": "Price position within Bollinger Bands (20 sessions, 2σ). 0 = lower band; 1 = upper band.",
+        "vol_zscore": "Z-score of 21-session volatility relative to its 252-session mean and standard deviation.",
+        "vol_ratio_6m": "21-session volatility divided by its 126-session mean. >1 = volatility above 6-month average.",
+        "vol_change_21d": "Percentage change in 21-session volatility over the last 21 sessions.",
+        "vix_level": "Daily closing value of the VIX (CBOE Volatility Index). Measures implied expected volatility.",
+        "vix_above_20": "Binary indicator: 1 if VIX > 20 (elevated market uncertainty).",
+        "vix_above_30": "Binary indicator: 1 if VIX > 30 (severe market stress).",
+        "vix_ratio_6m": "VIX / 126-session rolling mean of VIX. Ratio > 1 = current fear exceeds 6-month average.",
+        "vix_change_21d": "Change in VIX over the last 21 sessions. Positive = fear is rising.",
+        "yield_spread_10y3m": "Difference between the 10-year and 3-month US Treasury yields. Negative spread (inverted curve) often precedes recessions.",
+        "fed_funds_rate": "Effective Federal Funds Rate target in percentage.",
+        "fed_funds_change_21d": "Change in the Fed Funds Rate in percentage points over the last 21 sessions.",
+        "fed_raising_cycle": "Binary indicator: 1 if the current rate is above the rate 63 sessions ago (hiking cycle).",
+        "tlt_return_21d": "21-session price return of TLT ETF (iShares 20+ Year Treasury Bond). Proxy for long-duration demand.",
+        "gld_close_norm": "GLD ETF (gold) closing price z-scored over a 252-session rolling window. Positive = gold expensive vs annual mean.",
+        "is_january": "Binary indicator: 1 in January ('January effect').",
+        "is_december": "Binary indicator: 1 in December ('Santa Claus rally').",
+        "is_may_to_october": "Binary indicator: 1 from May through October ('Sell in May and go away').",
+        "month_of_year": "Calendar month as an integer [1..12]. Captures explicit monthly seasonality.",
+        "prev_day_was_down": "Binary indicator: 1 if the previous trading day's log-return was negative."
+      },
+      "stats": {
+        "adf": "Augmented Dickey-Fuller test. H0: the series has a unit root (non-stationary). p-value < 0.05 → reject H0 → stationary.",
+        "kpss": "KPSS test. H0: the series is stationary around a trend. p-value >= 0.05 → fail to reject H0 → stationary. Complementary to ADF.",
+        "jb": "Jarque-Bera normality test. H0: the distribution is normal. p-value >= 0.05 → fail to reject H0 → plausibly normal.",
+        "mean": "Arithmetic mean of log-returns.",
+        "std": "Standard deviation of log-returns. Volatility proxy.",
+        "min": "Minimum log-return in the sample.",
+        "max": "Maximum log-return in the sample.",
+        "skewness": "Distribution skewness. Negative = left tail (extreme drops more likely).",
+        "kurtosis": "Excess (Fisher) kurtosis. >0 = leptokurtic (fat tails, extreme events more frequent than in a normal distribution)."
+      },
+      "quality": {
+        "nulls": "Number and percentage of missing values per feature. Longer windows (vol_252d, momentum_252d) typically have nulls at the start of the series.",
+        "outliers": "Observations flagged as anomalous by the shown method. Useful for identifying days with exceptional events (crashes, rallies)."
+      },
+      "sentiment": {
+        "vixScoreChart": "Normalized VIX z-score. Very negative = panic (high VIX), positive = complacency (low VIX). Approximate range [-3, +3].",
+        "distribution": "Percentage of days in each qualitative category based on the VIX over the 6-month window."
+      }
+    },
+    "predecir": {
+      "ticker": "Financial asset to predict. Currently, only S&P 500 (SPY) is available.",
+      "granularity": "Time resolution of the data. Daily is the most common; weekly and monthly reduce noise but also precision.",
+      "horizon": "How many periods ahead the model predicts. h=1 = tomorrow; h=21 ≈ one trading month; h=63 ≈ one quarter.",
+      "family": "Model type. Each family has distinct strengths — open the 'Models' screen for more detail.",
+      "nSplits": "Number of splits for temporal cross-validation. More splits = more robust evaluation but longer training.",
+      "results": {
+        "dirAcc": "Percentage of times the freshly trained model correctly predicts the direction of the move on the test set.",
+        "mae": "Out-of-sample mean absolute error. Lower is better.",
+        "rmse": "Root mean square error. Penalizes large errors more than MAE.",
+        "r2": "Coefficient of determination. R² ≤ 0 means the model is worse than predicting the mean.",
+        "lowReliability": "With more than 63 forward steps, error accumulates multiplicatively. Each prediction uses the previous prediction as input, amplifying deviations."
+      }
+    },
+    "modelos": {
+      "globalBest": "ML model with the highest OOS Sharpe across all available families and horizons. The baseline (B&H) is excluded from the ranking — it is the reference, not a competitor.",
+      "sharpeOos": "Out-of-sample (OOS) Sharpe ratio: measures risk-adjusted performance — how much return is obtained per unit of risk taken. Computed on walk-forward predictions the model never saw during training. Values > 0.5 indicate economically meaningful signal.",
+      "requiresSequences": "This model processes data as temporal sequences (sliding window). This is the case for LSTM, a recurrent neural network.",
+      "description": {
+        "baseline_mean": "Reference model that always predicts the mean of past returns. It uses no features. It serves as a minimum threshold: any reasonable model should outperform it.",
+        "ridge": "Linear regression with L2 regularization. Penalizes large coefficients to avoid overfitting. Useful when there are many correlated features.",
+        "lasso": "Linear regression with L1 regularization. Tends to set coefficients exactly to zero, performing automatic feature selection.",
+        "random_forest": "Ensemble of decision trees trained on random subsets of data and features. Robust to outliers and captures non-linear interactions.",
+        "xgboost": "Tree gradient boosting. Builds sequential trees correcting the errors of the previous one. Usually the most accurate on tabular data.",
+        "lstm": "Recurrent neural network with long-term memory. Processes data as sequences and learns complex temporal patterns. More expensive to train.",
+        "gru": "Recurrent neural network with gates (Gated Recurrent Unit). Similar to LSTM but more efficient. Learns temporal dependencies with fewer parameters.",
+        "random_forest_clf": "Random Forest in classification mode. Predicts market direction (up/down) instead of the exact return. Useful when only the sign matters.",
+        "xgboost_clf": "XGBoost in classification mode. Gradient boosting optimised for tabular data with a binary objective (market direction).",
+        "stacking_clf": "Stacked ensemble classifier (stacking). Combines the predictions of several base models with a meta-classifier to improve robustness."
+      },
+      "metrics": {
+        "directionalAcc": "Percentage of times the model correctly predicts the direction of the move (up or down). Above 50% indicates real predictive skill; 50% is a coin flip.",
+        "mae": "Mean absolute error. Average of absolute distances between prediction and actual value. Same unit as the target (log-return).",
+        "rmse": "Root mean square error. Penalizes large errors more than MAE. Useful when extreme errors are especially costly.",
+        "r2": "Coefficient of determination. Proportion of variance explained by the model. R² ≤ 0 means the model is worse than simply predicting the mean.",
+        "roc_auc": "Area Under the ROC Curve. Measures the classifier's ability to distinguish between classes regardless of the chosen threshold. 0.5 = random, 1.0 = perfect.",
+        "f1": "Harmonic mean of precision (how many positive predictions are correct) and recall (how many real positives are detected). Balances both.",
+        "mcc": "Matthews Correlation Coefficient. Correlation between predictions and reality, robust to class imbalance. -1 = predicts inverse, 0 = random, 1 = perfect.",
+        "brier_score": "Quality of predicted probabilities. Measures how much they deviate from real probabilities. Lower is better; 0 = perfectly calibrated.",
+        "sharpe_ratio_oos": "OOS Sharpe ratio: mean return / std deviation of the walk-forward strategy, annualised with sqrt(252/h). Values > 0.5 indicate consistent economic signal.",
+        "longHorizonWarning": "Directional accuracy at h=21 is systematically inflated in trending markets. About 62-68 % of 21-day windows end positive regardless of the model. Evaluate by OOS Sharpe instead of dir_acc.",
+        "longHorizonWarningLabel": "Warning: long horizon"
+      },
+      "badges": {
+        "bAndH": "Reference model replicating a buy-and-hold strategy on the index.",
+        "hpo": "Hyperparameters optimized with Optuna (HPO). Configuration searched systematically to maximize OOS Sharpe.",
+        "base": "Default hyperparameters, without Bayesian optimization.",
+        "calibrated": "Calibrated probabilities (isotonic).",
+        "lowSignal": "Very low prediction variation; marginal contribution over the benchmark.",
+        "degenerate": "Under Sharpe optimization with regularization, the model converges to a prediction equivalent to the benchmark — consistent with weak market efficiency."
+      },
+      "horizon": {
+        "bAndH": "Buy & Hold OOS Sharpe (walk-forward fold-weighted average, rf=0). The simulator uses the same rf=0 but computes Sharpe over the full path you choose — expect ~10% net differences (mainly due to log vs simple return convention)."
+      }
+    }
+  },
+  "actualidad": {
+    "central": {
+      "todayChange": "Today's change"
+    },
+    "satellite": {
+      "sentiment": "Sentiment",
+      "bestModel": "Best model",
+      "return30d": "30d return",
+      "volatility": "Volatility",
+      "volatilitySub": "Annualized"
+    },
+    "sentiment": {
+      "veryPositive": "Very positive",
+      "positive": "Positive",
+      "neutral": "Neutral",
+      "negative": "Negative",
+      "veryNegative": "Very negative"
+    },
+    "error": {
+      "title": "Could not load the data",
+      "description": "Check that the backend is running and try again."
+    },
+    "news": {
+      "title": "News",
+      "pendingTitle": "Coming soon",
+      "pendingDescription": "The news service will be connected shortly.",
+      "emptyTitle": "No headlines",
+      "emptyDescription": "No recent news for this market."
+    },
+    "briefing": {
+      "title": "Icarus says",
+      "pending": "The daily briefing will be available soon."
+    }
+  },
+  "landing": {
+    "tagline": "The reward of taking the next step to the summit lies in…",
+    "tutorialBtn": "Tutorial",
+    "directBtn": "Skip ahead",
+    "exploreBtn": "Explore",
+    "carouselImageAlt": "Financial market illustration",
+    "spyChartTitle": "SPY — Last 12 months",
+    "videoTitle": "How does STAIR work?"
+  },
+  "predecir": {
+    "title": "Predict",
+    "subtitle": "Design your pipeline: choose the data, configure the model, and train. The system will show you the forward predictions.",
+    "pipeline": {
+      "ariaLabel": "Prediction pipeline"
+    },
+    "pieces": {
+      "data": {
+        "title": "Data",
+        "subtitle": "Source and time resolution",
+        "ticker": "Market",
+        "granularity": "Granularity",
+        "granularityOpts": {
+          "daily": "Daily",
+          "weekly": "Weekly",
+          "monthly": "Monthly"
+        },
+        "horizon": "Horizon",
+        "horizonOpts": {
+          "h1": "1d",
+          "h5": "5d",
+          "h21": "21d",
+          "h63": "63d"
+        }
+      },
+      "model": {
+        "title": "Model",
+        "subtitle": "Family and configuration",
+        "family": "Family",
+        "nSplits": "CV splits",
+        "expertMode": "Expert mode · hyperparameters",
+        "hyperparams": "Hyperparameters",
+        "resetDefaults": "Reset"
+      },
+      "train": {
+        "title": "Train & predict",
+        "subtitle": "Launch the job and watch progress",
+        "summary": {
+          "model": "Model",
+          "ticker": "Market",
+          "horizon": "Horizon",
+          "granularity": "Granularity",
+          "days": "days"
+        },
+        "startTrain": "Train",
+        "training": "Training…",
+        "titlePredict": "Predict",
+        "subtitlePredict": "Result with deployed model",
+        "startPredict": "Predict",
+        "toggleLabel": "New training",
+        "dirtyHint": "Hyperparameters modified — reset to return to predict mode"
+      }
+    },
+    "progress": {
+      "submitting": "Submitting request…",
+      "queued": "Queued",
+      "running": "Training model",
+      "indeterminate": "Computing…",
+      "errorTitle": "Training error",
+      "errorDescription": "Could not complete training. Check the backend or try again.",
+      "unavailableTitle": "Training unavailable",
+      "unavailableMsg": "Training new models is not available yet in the public version. We are working on it. In the meantime, you can predict with the already trained models."
+    },
+    "results": {
+      "title": "Results",
+      "saveForSimulation": "Save for simulation",
+      "dirAcc": "Directional accuracy",
+      "forwardLabel": "Forward horizon: {n} days",
+      "forwardSliderAria": "Forward prediction days",
+      "lowReliabilityWarning": "From 63 days forward: statistical reliability drops quickly. Use as exploration, not as investment guidance.",
+      "horizonLabels": {
+        "h1": "Daily",
+        "h5": "Weekly",
+        "h21": "Monthly",
+        "other": "{n} days"
+      },
+      "forwardLimitedNote": "With h=21, only 1 forward step is shown. Iterated forecasting with frozen features is not statistically valid beyond the first step."
+    },
+    "chart": {
+      "title": "Historical vs forecast",
+      "historical": "Historical",
+      "forecast": "Forecast",
+      "errorTitle": "Error loading chart",
+      "errorDescription": "Could not combine historical data with the prediction.",
+      "horizonNote": "Each point represents ~{h} trading days"
+    },
+    "save": {
+      "title": "Save model",
+      "description": "This model and its configuration will be saved locally for use in the Simulation screen.",
+      "nameLabel": "Name",
+      "save": "Save",
+      "cancel": "Cancel",
+      "close": "Close"
+    },
+    "subtitlePredict": "Predict with the already trained model. Enable 'New training' to customise hyperparameters.",
+    "predict": {
+      "title": "Prediction · deployed model",
+      "trainedAt": "Trained on {date}",
+      "dirAcc": "Directional accuracy",
+      "forwardLabel": "Forward horizon: {n} days",
+      "forwardSliderAria": "Forward prediction days",
+      "lowReliabilityWarning": "From 63 days forward: statistical reliability drops quickly. Use as exploration, not as investment guidance.",
+      "forwardLimitedNote": "With h=21, only 1 forward step is shown. Iterated forecasting with frozen features is not statistically valid beyond the first step."
+    }
+  },
+  "simulacion": {
+    "title": "Strategy Simulation",
+    "subtitle": "Backtest investment strategies on the S&P 500 (SPY) over any historical window and analyse results with Spanish tax calculations included.",
+    "emptyTitle": "Configure your simulation",
+    "emptyDescription": "Choose a strategy, time period and initial capital. Press «Run simulation» to see the results.",
+    "error": "Error running backtest",
+    "form": {
+      "strategy": "Strategy",
+      "model": "Model",
+      "period": "Period",
+      "startDate": "Start",
+      "endDate": "End",
+      "capitalLabel": "Initial capital",
+      "taxRegime": "Tax regime",
+      "advanced": "Advanced settings",
+      "transactionCost": "Transaction cost",
+      "buyThreshold": "Buy threshold",
+      "sellThreshold": "Sell threshold",
+      "sizingMethod": "Sizing",
+      "allowShort": "Allow short positions",
+      "granularityLabel": "Granularity",
+      "horizonLabel": "Horizon",
+      "run": "Run simulation",
+      "running": "Running…",
+      "errorCapital": "Initial capital must be greater than 0.",
+      "errorDates": "Please select a start and end date.",
+      "errorDateOrder": "Start date must be before end date.",
+      "errorModel": "Please select a model for the signal strategy.",
+      "modelRegression": "Regression",
+      "modelClassification": "Classification",
+      "withdrawalWarning": "You have included withdrawals. Each withdrawal triggers forced FIFO share sales and may generate an additional taxable event reflected in the tax summary.",
+      "strategyModelSignal": "Model signal"
+    },
+    "broker": {
+      "defaultPreset": "System (conservative)"
+    },
+    "chart": {
+      "title": "Portfolio evolution",
+      "benchmark": "Benchmark (Buy & Hold)",
+      "drawdownTitle": "Maximum drawdown",
+      "benchmarkWithContributions": "Benchmark (Buy & Hold + contributions)"
+    },
+    "metrics": {
+      "title": "Performance metrics",
+      "totalReturn": "Total return",
+      "annualizedReturn": "Annualised return",
+      "sharpe": "Sharpe Ratio",
+      "maxDrawdown": "Max. Drawdown",
+      "alpha": "Alpha vs benchmark",
+      "nTrades": "No. of trades",
+      "beatsBenchmark": "Beats benchmark",
+      "losesBenchmark": "Below benchmark",
+      "matchesBenchmark": "Matches benchmark",
+      "sharpeTooltip": "Sharpe Ratio (Sharpe, 1966): excess return per unit of risk (standard deviation). A value > 1 is generally considered good; > 2 is excellent.",
+      "drawdownTooltip": "Maximum drawdown from a peak to the subsequent trough (Magdon-Ismail & Atiya, 2004). Measures the worst loss scenario experienced.",
+      "alphaTooltip": "Alpha (Fama, 1970): strategy return above the passive benchmark (Buy & Hold). A positive alpha indicates value-creation ability above the market.",
+      "adjustedReturnsTitle": "Adjusted returns",
+      "twrLabel": "TWR",
+      "mwrLabel": "MWR (IRR)",
+      "benchmarkLabel": "benchmark",
+      "benchmarkContributionsNote": "(same contributions)",
+      "capitalFlowsTitle": "Capital flows",
+      "totalContributed": "Total contributed",
+      "totalWithdrawn": "Total withdrawn",
+      "taxFromWithdrawals": "Tax from withdrawals"
+    },
+    "tax": {
+      "title": "Spanish taxation",
+      "regime": "Regime",
+      "grossGain": "Gross gain",
+      "taxDue": "Tax due",
+      "netGain": "Net gain",
+      "effectiveRate": "Effective rate",
+      "col": {
+        "bracket": "Bracket",
+        "base": "Base",
+        "rate": "Rate",
+        "tax": "Tax"
+      },
+      "legalNote": "Indicative simulation based on 2024 IRPF savings income brackets. Does not constitute tax advice. Consult a qualified tax advisor before making investment decisions."
+    },
+    "contributions": {
+      "title": "Periodic contributions",
+      "enable": "Enable periodic contributions/withdrawals",
+      "frequencyLabel": "Frequency",
+      "frequencyMonthly": "Monthly",
+      "frequencyQuarterly": "Quarterly",
+      "frequencyFourMonthly": "Every 4 months",
+      "frequencyBiannual": "Biannual",
+      "frequencyAnnual": "Annual",
+      "frequencyNone": "No contribution",
+      "amountLabel": "Amount (€)",
+      "amountWithdrawalHint": "Withdrawal",
+      "startConditionLabel": "Tranche start",
+      "startConditionImmediate": "From the start",
+      "startConditionByDate": "By date",
+      "startConditionByCount": "By contribution number",
+      "startCountLabel": "From contribution no.",
+      "addTranche": "Add tranche",
+      "removeTranche": "Remove tranche",
+      "maxTranchesWarning": "Maximum {max} tranches reached.",
+      "withdrawalFiscalWarning": "Withdrawals are executed as forced FIFO sales and generate a taxable event. Estimated tax impact is shown separately in the tax summary.",
+      "trancheLabel": "Tranche {n}"
+    },
+    "aiAnalysis": {
+      "analyzeButton": "✨ Analyze with AI",
+      "regenerateButton": "🔄 Regenerate analysis",
+      "analyzing": "Generating analysis…",
+      "title": "AI Analysis",
+      "footer": "Generated by Groq · llama-3.3-70b",
+      "error": "Failed to generate analysis."
+    },
+    "tooltips": {
+      "equityChart": "Shows the total portfolio value over time, including the effect of buys, sells and taxes applied according to the selected tax regime. The dashed line is the Buy & Hold benchmark with the same initial capital.",
+      "drawdownChart": "Drawdown measures the fall from the portfolio's historical peak to the lowest trough before recovery. A drawdown of -8% means the portfolio was worth 8% less than its previous peak at that point. The smaller in absolute value, the more stable the strategy.",
+      "taxRegime": "Defines how taxes on realised gains are calculated. IRPF Individual applies progressive brackets from 19% to 27%. IS PYME applies a flat rate of 23%. IS General applies a flat rate of 25%.",
+      "modelSelector": "The ML model that generates buy/sell signals. The metric shown indicates its out-of-sample (OOS) historical accuracy: Directional Accuracy for regression models, AUC-ROC for classifiers.",
+      "transactionCost": "Cost applied to each buy or sell operation, expressed as a percentage of the amount. Includes broker commissions and bid-ask spread. Typical value: 0.1%.",
+      "buyThreshold": "Minimum predicted return to execute a buy. Only applies to the model signal strategy. A higher threshold reduces the number of trades but may improve signal quality.",
+      "sellThreshold": "Minimum predicted negative return (in absolute value) to execute a sell. Only applies to the model signal strategy.",
+      "sizingMethod": "Determines what fraction of available capital is invested in each trade. 'Full' invests 100%. 'Fraction' uses a fixed percentage. 'Kelly' applies the Kelly Criterion to maximise long-term growth.",
+      "allowShort": "Allows the strategy to take short positions (betting on a fall) when the model signal is negative. If disabled, negative signals simply skip the buy but do not open short positions."
+    }
+  },
+  "hyperparamDefs": {
+    "baseline_mean": {
+      "mean_return": {
+        "label": "Mean return",
+        "desc": "Computed automatically during training. Do not edit."
+      },
+      "n_train": {
+        "label": "Training samples",
+        "desc": "Number of samples seen in the last training run. Read-only."
+      }
+    },
+    "ridge": {
+      "alpha": {
+        "label": "Alpha (λ)",
+        "desc": "L2 regularisation strength. Higher values penalise large coefficients and reduce overfitting; values near 0 behave like ordinary linear regression."
+      },
+      "fit_intercept": {
+        "label": "Intercept",
+        "desc": "If true, the model estimates a bias term. Recommended unless the data are already centred."
+      },
+      "max_iter": {
+        "label": "Max. iterations",
+        "desc": "Maximum number of solver iterations. Increase only if the model warns about non-convergence."
+      }
+    },
+    "lasso": {
+      "alpha": {
+        "label": "Alpha (λ)",
+        "desc": "L1 regularisation strength. High values push coefficients to exactly zero, performing automatic feature selection. The default (0.001) is already very small."
+      },
+      "fit_intercept": {
+        "label": "Intercept",
+        "desc": "If true, the model estimates a bias term. Recommended."
+      },
+      "max_iter": {
+        "label": "Max. iterations",
+        "desc": "Lasso may need more iterations than Ridge. Increase if it does not converge."
+      },
+      "tol": {
+        "label": "Tolerance",
+        "desc": "The optimiser stops when the change in coefficients is smaller than this value. Smaller values = more accurate but slower."
+      }
+    },
+    "random_forest": {
+      "n_estimators": {
+        "label": "Number of trees",
+        "desc": "Trees in the ensemble. More trees → more stable predictions and lower variance, but slower training. 100-500 is the usual range."
+      },
+      "max_depth": {
+        "label": "Max. depth",
+        "desc": "Maximum depth of each tree. Low values (3-8) prevent overfitting on noisy financial data."
+      },
+      "min_samples_split": {
+        "label": "Min. samples to split",
+        "desc": "A node is only split if it has at least this many samples. Increasing it regularises the tree and avoids statistically weak splits."
+      },
+      "min_samples_leaf": {
+        "label": "Min. samples per leaf",
+        "desc": "Minimum number of samples in each terminal leaf. Increasing it smooths predictions."
+      },
+      "max_features": {
+        "label": "Features per split",
+        "desc": "Number of features considered at each split. 'sqrt' = square root of total (recommended). 'log2' is more aggressive. A fixed number is also valid."
+      },
+      "random_state": {
+        "label": "Random seed",
+        "desc": "Fixes randomness for reproducibility. Change to obtain a different ensemble."
+      },
+      "n_jobs": {
+        "label": "CPU cores",
+        "desc": "-1 uses all available cores. Reduce if the system has other critical processes."
+      }
+    },
+    "xgboost": {
+      "task_type": {
+        "label": "Task type",
+        "desc": "Internal model objective. 'regression' to predict continuous returns. Do not modify."
+      },
+      "n_estimators": {
+        "label": "Boosting rounds",
+        "desc": "Number of trees built sequentially. More rounds capture more complexity, but can overfit if learning_rate is high."
+      },
+      "max_depth": {
+        "label": "Max. depth",
+        "desc": "Depth of each base tree. XGBoost works well with short trees (3-6). Deeper trees increase the risk of overfitting."
+      },
+      "learning_rate": {
+        "label": "Learning rate",
+        "desc": "Shrinkage factor applied after each tree. Lower values require more rounds but generalise better. Typical range: 0.01-0.3."
+      },
+      "subsample": {
+        "label": "Row subsampling",
+        "desc": "Fraction of samples used per tree. Adding randomness reduces overfitting. 0.8 = 80% of data per round."
+      },
+      "colsample_bytree": {
+        "label": "Column subsampling",
+        "desc": "Fraction of features used per tree. Equivalent to max_features in Random Forest. 0.8 = 80% of features per tree."
+      },
+      "random_state": {
+        "label": "Random seed",
+        "desc": "Fixes randomness for reproducibility."
+      },
+      "importance_type": {
+        "label": "Importance type",
+        "desc": "'gain' = average impurity reduction weighted by usage frequency. Used internally for SHAP."
+      }
+    },
+    "lstm": {
+      "task_type": {
+        "label": "Task type",
+        "desc": "Internal objective. 'regression' for continuous returns, 'classification' for direction. Do not modify directly."
+      },
+      "lookback": {
+        "label": "Time window (days)",
+        "desc": "The model observes the last N days to predict the next one. Longer windows capture trends but add noise and computational cost."
+      },
+      "hidden_size": {
+        "label": "Hidden units",
+        "desc": "Dimension of the hidden state of each LSTM cell. More units = greater capacity to memorise complex patterns, but higher overfitting risk and cost."
+      },
+      "num_layers": {
+        "label": "LSTM layers",
+        "desc": "Number of stacked recurrent layers. More layers = more abstract representations. With financial data, 1-2 layers is usually enough."
+      },
+      "dropout": {
+        "label": "Dropout",
+        "desc": "Fraction of neurons randomly deactivated during training. Regularises the network. Applied between layers (not the last one)."
+      },
+      "epochs": {
+        "label": "Epochs",
+        "desc": "Number of complete passes over the training data. Early stopping can halt training earlier if there is no improvement."
+      },
+      "batch_size": {
+        "label": "Batch size",
+        "desc": "Samples processed before updating weights. Larger batches = more stable gradients; smaller = more frequent, noisier updates."
+      },
+      "lr": {
+        "label": "Learning rate",
+        "desc": "Controls the step size of the Adam optimiser. Typical values: 0.001-0.01. Too high = instability; too low = slow convergence."
+      },
+      "device": {
+        "label": "Device",
+        "desc": "'cpu' always available. 'cuda' if an NVIDIA GPU with CUDA is installed. CPU training can take >30 min per fold."
+      }
+    },
+    "gru": {
+      "task_type": {
+        "label": "Task type",
+        "desc": "Internal objective. Do not modify."
+      },
+      "lookback": {
+        "label": "Time window (days)",
+        "desc": "Days of history the model observes to predict. Identical to the LSTM parameter."
+      },
+      "hidden_size": {
+        "label": "Hidden units",
+        "desc": "Dimension of the hidden state of each GRU cell. The GRU has ~25% fewer parameters than the LSTM with the same configuration."
+      },
+      "num_layers": {
+        "label": "GRU layers",
+        "desc": "Stacked recurrent layers. The GRU is more efficient than the LSTM per cell, allowing more layers at equal cost."
+      },
+      "dropout": {
+        "label": "Dropout",
+        "desc": "Regularisation: randomly deactivates neurons. Applied between intermediate layers."
+      },
+      "epochs": {
+        "label": "Epochs",
+        "desc": "Number of passes over the data. Early stopping (patience) may finish earlier."
+      },
+      "patience": {
+        "label": "Patience (early stopping)",
+        "desc": "Training stops if the validation metric does not improve for N consecutive epochs. Prevents overfitting and saves time."
+      },
+      "batch_size": {
+        "label": "Batch size",
+        "desc": "Samples per weight update. Same as in LSTM."
+      },
+      "lr": {
+        "label": "Learning rate",
+        "desc": "Adam optimiser step. Typical range 0.001-0.01."
+      },
+      "device": {
+        "label": "Device",
+        "desc": "'cpu' always available. 'cuda' if a CUDA-capable GPU is present."
+      }
+    },
+    "random_forest_clf": {
+      "n_estimators": {
+        "label": "Number of trees",
+        "desc": "Trees in the ensemble. More trees → greater stability in predicted probabilities."
+      },
+      "max_depth": {
+        "label": "Max. depth",
+        "desc": "Depth of each tree. Low values prevent overfitting in markets with weak signal."
+      },
+      "min_samples_split": {
+        "label": "Min. samples to split",
+        "desc": "A node is only split if it has at least this many samples."
+      },
+      "min_samples_leaf": {
+        "label": "Min. samples per leaf",
+        "desc": "Minimum samples in each leaf. Regularises class probabilities."
+      },
+      "max_features": {
+        "label": "Features per split",
+        "desc": "'sqrt' = square root of total features. Recommended for classification."
+      },
+      "random_state": {
+        "label": "Random seed",
+        "desc": "Ensemble reproducibility."
+      },
+      "n_jobs": {
+        "label": "CPU cores",
+        "desc": "-1 = all available cores."
+      },
+      "class_weight": {
+        "label": "Class weight",
+        "desc": "'balanced' automatically adjusts the weight of each class by its frequency. Compensates for the slight imbalance between up and down days in the S&P 500."
+      }
+    },
+    "xgboost_clf": {
+      "n_estimators": {
+        "label": "Boosting rounds",
+        "desc": "Number of trees. With early_stopping_rounds active, training may stop before reaching the maximum."
+      },
+      "max_depth": {
+        "label": "Max. depth",
+        "desc": "Depth of each base tree. 3 is conservative and appropriate for financial data."
+      },
+      "learning_rate": {
+        "label": "Learning rate",
+        "desc": "Shrinkage after each tree. Low values (0.01-0.05) with many rounds usually generalise better."
+      },
+      "subsample": {
+        "label": "Row subsampling",
+        "desc": "Fraction of samples per tree. Introduces randomness and reduces overfitting."
+      },
+      "colsample_bytree": {
+        "label": "Column subsampling",
+        "desc": "Fraction of features per tree."
+      },
+      "random_state": {
+        "label": "Random seed",
+        "desc": "Reproducibility."
+      },
+      "early_stopping_rounds": {
+        "label": "Early stopping (rounds)",
+        "desc": "Training stops if the validation log-loss does not improve for N consecutive rounds. Guards against overfitting without fixing the number of trees upfront."
+      },
+      "importance_type": {
+        "label": "Importance type",
+        "desc": "'gain' = impurity reduction weighted by usage. Basis for SHAP computation."
+      }
+    },
+    "stacking_clf": {
+      "rf_n_estimators": {
+        "label": "RF · Number of trees",
+        "desc": "Trees in the ensemble's base Random Forest."
+      },
+      "rf_max_depth": {
+        "label": "RF · Max. depth",
+        "desc": "Depth of the base Random Forest."
+      },
+      "rf_min_samples_split": {
+        "label": "RF · Min. samples to split",
+        "desc": "Minimum samples to split a node in the base Random Forest."
+      },
+      "rf_min_samples_leaf": {
+        "label": "RF · Min. samples per leaf",
+        "desc": "Minimum samples per leaf in the base Random Forest."
+      },
+      "rf_max_features": {
+        "label": "RF · Features per split",
+        "desc": "Features considered at each split in the base Random Forest."
+      },
+      "xgb_n_estimators": {
+        "label": "XGB · Boosting rounds",
+        "desc": "Trees in the ensemble's base XGBoost."
+      },
+      "xgb_max_depth": {
+        "label": "XGB · Max. depth",
+        "desc": "Depth of the base XGBoost."
+      },
+      "xgb_learning_rate": {
+        "label": "XGB · Learning rate",
+        "desc": "Shrinkage of the base XGBoost."
+      },
+      "xgb_subsample": {
+        "label": "XGB · Row subsampling",
+        "desc": "Fraction of samples per tree in the base XGBoost."
+      },
+      "xgb_colsample_bytree": {
+        "label": "XGB · Column subsampling",
+        "desc": "Fraction of features per tree in the base XGBoost."
+      },
+      "random_state": {
+        "label": "Random seed",
+        "desc": "Shared seed between base models and the meta-classifier."
+      },
+      "horizon": {
+        "label": "Horizon (internal)",
+        "desc": "Prediction horizon propagated automatically from the ML contract. Do not modify."
+      }
+    }
+  },
+  "footer": {
+    "tagline": "S&P 500 analysis and prediction platform",
+    "udc": "Project born as a Final Degree Project at the University of A Coruña (UDC).",
+    "contact": "Contact",
+    "links": "Links",
+    "comingSoon": "Coming soon",
+    "disclaimer": "STAIR is a research platform developed in an academic setting. The information, predictions and simulations it provides do NOT constitute financial advice, investment recommendations, or an invitation to trade in the markets. Past performance does not guarantee future results. Any investment decision is the sole responsibility of the user.",
+    "copyright": "© 2026 Alejandro Varela"
+  }
+}

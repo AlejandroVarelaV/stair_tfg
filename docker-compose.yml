@@ -1,0 +1,102 @@
+# docker-compose.yml
+# Arquitectura: postgres → migrate (one-shot) → backend → caddy (único puerto público)
+# Uso en el droplet: cp deploy/.env.prod.example .env && nano .env && docker compose up -d
+
+x-backend-build: &backend-build
+  image: stair-backend:latest
+  build:
+    context: .
+    dockerfile: deploy/Dockerfile.backend
+
+services:
+
+  # ─── Base de datos ────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER:     ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB:       ${POSTGRES_DB:-market_data}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB:-market_data}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      - internal
+    # NO ports: — nunca expuesto a internet, solo red interna
+
+  # ─── Migración (one-shot) ─────────────────────────────────────────────────
+  migrate:
+    <<: *backend-build
+    command: python database/migrate.py
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-market_data}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - internal
+
+  # ─── Backend FastAPI ───────────────────────────────────────────────────────
+  backend:
+    <<: *backend-build
+    environment:
+      DATABASE_URL:      postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-market_data}
+      ALLOWED_ORIGINS:   ${ALLOWED_ORIGINS:-https://stair-tfg.me,https://www.stair-tfg.me}
+      TRAINING_ENABLED:  ${TRAINING_ENABLED:-false}
+      LOG_LEVEL:         ${LOG_LEVEL:-INFO}
+      MODEL_DIR:         /app/models
+      GROQ_API_KEY:      ${GROQ_API_KEY}
+    volumes:
+      - models_data:/app/models
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 40s   # margen para que torch cargue
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    networks:
+      - internal
+    # NO ports: — solo alcanzable por Caddy en la red interna
+
+  # ─── Reverse proxy (único punto de entrada público) ───────────────────────
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy/certs:/etc/caddy/certs:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - internal
+
+# ─── Red interna (servicios se ven entre sí, no accesibles desde host) ────────
+networks:
+  internal:
+    driver: bridge
+
+# ─── Volúmenes persistentes ───────────────────────────────────────────────────
+volumes:
+  postgres_data:   # datos de PostgreSQL
+  models_data:     # modelos .pkl subidos por scp al droplet
+  caddy_data:      # certificados Let's Encrypt de Caddy
+  caddy_config:    # configuración runtime de Caddy

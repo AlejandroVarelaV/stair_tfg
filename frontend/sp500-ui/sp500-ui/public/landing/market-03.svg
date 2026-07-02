@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 900" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <radialGradient id="g3" cx="50%" cy="50%" r="80%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.4"/>
+      <stop offset="60%" stop-color="#0c4a6e" stop-opacity="0.4"/>
+      <stop offset="100%" stop-color="#020617" stop-opacity="0.95"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="900" fill="url(#g3)"/>
+  <path d="M0 450 L60 380 L120 510 L180 400 L240 530 L300 360 L360 540 L420 410 L480 480 L540 380 L600 510 L660 400 L720 540 L780 380 L840 510 L900 410 L960 480 L1020 380 L1080 510 L1140 400 L1200 480"
+        stroke="#38bdf8" stroke-width="2" fill="none" opacity="0.65"/>
+  <path d="M0 470 L60 420 L120 480 L180 430 L240 490 L300 410 L360 500 L420 440 L480 470 L540 420 L600 490 L660 440 L720 500 L780 410 L840 490 L900 450 L960 470 L1020 420 L1080 490 L1140 440 L1200 470"
+        stroke="#7dd3fc" stroke-width="1.5" fill="none" opacity="0.45"/>
+</svg>

@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" width="100%" height="100%">
+  <defs>
+    <radialGradient id="bgGradient" cx="65%" cy="35%" r="75%">
+      <stop offset="0%" stop-color="#5fa899" />
+      <stop offset="50%" stop-color="#234c44" />
+      <stop offset="100%" stop-color="#0f211e" />
+    </radialGradient>
+
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="4" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+
+  <rect width="1200" height="600" fill="url(#bgGradient)" />
+
+  <g stroke="#ffffff" stroke-opacity="0.04" stroke-width="1">
+    <line x1="0" y1="150" x2="1200" y2="150" />
+    <line x1="0" y1="300" x2="1200" y2="300" />
+    <line x1="0" y1="450" x2="1200" y2="450" />
+    <line x1="240" y1="0" x2="240" y2="600" />
+    <line x1="480" y1="0" x2="480" y2="600" />
+    <line x1="720" y1="0" x2="720" y2="600" />
+    <line x1="960" y1="0" x2="960" y2="600" />
+  </g>
+
+  <path d="M 80 520 L 240 420 L 400 340" fill="none" stroke="#4ef2c5" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+  
+  <path d="M 400 340 L 540 430" fill="none" stroke="#ff5c5c" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+  
+  <path d="M 540 430 L 720 260" fill="none" stroke="#4ef2c5" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+  
+  <path d="M 720 260 L 840 320" fill="none" stroke="#ff5c5c" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+  
+  <path d="M 840 320 L 1020 160 L 1140 90" fill="none" stroke="#4ef2c5" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+
+  <circle cx="80" cy="520" r="5" fill="#4ef2c5" filter="url(#glow)" />
+  <circle cx="240" cy="420" r="5" fill="#4ef2c5" filter="url(#glow)" />
+  <circle cx="400" cy="340" r="5.5" fill="#ff5c5c" filter="url(#glow)" /> <circle cx="540" cy="430" r="5.5" fill="#4ef2c5" filter="url(#glow)" /> <circle cx="720" cy="260" r="5.5" fill="#ff5c5c" filter="url(#glow)" /> <circle cx="840" cy="320" r="5.5" fill="#4ef2c5" filter="url(#glow)" /> <circle cx="1020" cy="160" r="5" fill="#4ef2c5" filter="url(#glow)" />
+  <circle cx="1140" cy="90" r="6" fill="#c4fce7" filter="url(#glow)" /> </svg>
