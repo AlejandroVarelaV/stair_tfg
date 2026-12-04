@@ -44,6 +44,7 @@ from data_pipeline.backtest.strategies import (
 )
 from data_pipeline.backtest.tax import (
     IRPF_BRACKETS,
+    TaxRegime,
     WashSaleTracker,
     compute_irpf,
     compute_tax_summary,
@@ -253,6 +254,32 @@ class TestSizing:
             predicted_return=-0.005, volatility=0.01,
         )
         assert f == 0.0
+
+    def test_kelly_short_negative_prediction_gives_positive_fraction(self):
+        """
+        B4: con direction=-1 (SHORT), un predicted_return negativo debe dar
+        f* > 0 -- antes de B4, direction no se propagaba y f* salía siempre
+        negativo para SHORT (predicted_return<0 es la única condición bajo
+        la que ModelSignalStrategy emite SHORT), capándose a 0.0 y abriendo
+        un corto de tamaño económico cero.
+        """
+        f = compute_fraction(
+            SizingMethod.KELLY, kelly_half=False,
+            predicted_return=-0.01, volatility=0.02, direction=-1,
+        )
+        assert f > 0.0, f"Kelly SHORT con predicted_return negativo debe dar f*>0, obtuvo {f}"
+
+    def test_kelly_long_direction_unaffected(self):
+        """direction=+1 (default) no cambia el resultado LONG existente."""
+        f_default = compute_fraction(
+            SizingMethod.KELLY, kelly_half=False,
+            predicted_return=0.01, volatility=0.02,
+        )
+        f_explicit_long = compute_fraction(
+            SizingMethod.KELLY, kelly_half=False,
+            predicted_return=0.01, volatility=0.02, direction=1,
+        )
+        assert f_default == pytest.approx(f_explicit_long)
 
     def test_kelly_max_capped(self):
         """Kelly nunca devuelve fracción > KELLY_MAX_FRACTION."""
@@ -837,6 +864,216 @@ class TestKellySizing:
         )
         assert f025 < f1
 
+    def test_kelly_short_position_has_real_exposure_in_downtrend(self):
+        """
+        B4, integración: serie sintética bajista clara + ModelSignalStrategy
+        con allow_short=True y predicción negativa constante + sizing=kelly.
+
+        Antes de B4, el corto abría con tamaño económico cero (f* siempre
+        negativo para SHORT → compute_fraction lo capaba a 0.0) y la equity
+        se quedaba plana (bit a bit) durante todo el tramo corto, pese a que
+        el precio se movía con fuerza. Tras B4, el corto debe tener
+        exposición real: la equity varía día a día y, en una caída de
+        precio sostenida, el sentido del cambio es coherente con un corto
+        rentable (equity sube cuando el precio baja).
+
+        Predicción negativa constante DESDE EL DÍA 1: durante el warm-up de
+        _asset_volatility (necesita >=5 retornos, ver backtest_engine.py),
+        volatility=None → sizing_fraction=0.0 y el SHORT en t=0..5 sale con
+        shares~0 (capital_to_invest=0). Antes de B9 ese SHORT se marcaba
+        igualmente como posición abierta (shares=0 congelado, porque el
+        motor solo re-dimensiona al ABRIR una posición, no mientras se
+        mantiene la misma señal) y el corto real de verdad nunca llegaba a
+        abrirse. Con B9 esos pasos quedan FLAT y el motor reintenta cada
+        día hasta que hay volatilidad disponible y el corto se abre con
+        tamaño económico real.
+        """
+        n = 120
+        dates  = pd.bdate_range("2022-01-03", periods=n)
+        # Caída sostenida ~0.2%/día + ruido pequeño: _asset_volatility
+        # necesita retornos no constantes (std>0) para no caer al método
+        # discreto de Kelly (que devuelve 0 sin win_rate/avg_win/avg_loss).
+        rng = np.random.default_rng(7)
+        noise = rng.normal(0.0, 0.0005, n)
+        trend = 100.0 * (0.998 ** np.arange(n))
+        prices = pd.Series(trend * (1 + noise), index=dates, name="TEST")
+        # Predicción negativa constante desde el día 1 (escenario original).
+        predicted_returns = pd.Series(np.full(n, -0.01), index=dates)
+
+        strategy = ModelSignalStrategy(
+            task_type="regression",
+            buy_threshold=0.001,
+            sell_threshold=-0.001,
+            allow_short=True,
+        )
+        result = run_backtest(
+            prices, strategy,
+            initial_capital=10_000.0,
+            sizing_method=SizingMethod.KELLY,
+            kelly_half=False,
+            allow_short=True,
+            predicted_returns=predicted_returns,
+        )
+
+        equity = result.equity_curve
+        # Debe haber entrado en corto en algún momento.
+        assert any(s.position == Signal.SHORT for s in result.steps), (
+            "La estrategia debería haber abierto una posición corta"
+        )
+        short_steps = [s for s in result.steps if s.position == Signal.SHORT]
+        # Tamaño real: shares distinto de 0 en los pasos en corto.
+        assert any(s.shares != 0.0 for s in short_steps), (
+            "El corto debe tener tamaño económico real (shares != 0), no fantasma"
+        )
+        # La equity durante el tramo corto no debe quedarse plana.
+        short_dates = [s.date for s in short_steps]
+        short_equity = equity.loc[short_dates]
+        assert short_equity.nunique() > 1, (
+            "La equity debe variar día a día durante el tramo corto, no "
+            "quedarse plana (bug del corto fantasma, B4)"
+        )
+        # En una caída sostenida, un corto real debe ser rentable: la
+        # equity al final del tramo corto debe superar la del inicio.
+        assert short_equity.iloc[-1] > short_equity.iloc[0], (
+            f"Corto rentable esperado en caída sostenida: "
+            f"equity inicial={short_equity.iloc[0]:.2f} "
+            f"final={short_equity.iloc[-1]:.2f}"
+        )
+
+    def test_kelly_long_position_no_ghost_during_volatility_warmup(self):
+        """
+        B9, equivalente en largo al test anterior: serie sintética alcista
+        clara + ModelSignalStrategy con predicción positiva constante desde
+        el día 1 + sizing=kelly.
+
+        Durante el warm-up de _asset_volatility (t<5, volatility=None ->
+        sizing_fraction=0.0), el LONG debería abrir con capital_to_invest=0
+        -> shares_bought~0. Antes de B9 ese LONG se marcaba igualmente como
+        posición abierta (shares=0 congelado, porque el motor solo
+        re-dimensiona al ABRIR una posición, no mientras se mantiene la
+        misma señal) y la cartera se quedaba plana en efectivo para
+        siempre, sin llegar a invertir nunca. Con B9 esos pasos quedan
+        FLAT (sin contar trade ni n_long) y el motor reintenta cada día
+        hasta que hay volatilidad disponible y el largo se abre con tamaño
+        económico real.
+        """
+        n = 120
+        dates  = pd.bdate_range("2022-01-03", periods=n)
+        # Subida sostenida ~0.2%/día + ruido pequeño: _asset_volatility
+        # necesita retornos no constantes (std>0) para no caer al método
+        # discreto de Kelly (que devuelve 0 sin win_rate/avg_win/avg_loss).
+        rng = np.random.default_rng(11)
+        noise = rng.normal(0.0, 0.0005, n)
+        trend = 100.0 * (1.002 ** np.arange(n))
+        prices = pd.Series(trend * (1 + noise), index=dates, name="TEST")
+        # Predicción positiva constante desde el día 1 (escenario original,
+        # sin warm-up artificial en la predicción).
+        predicted_returns = pd.Series(np.full(n, 0.01), index=dates)
+
+        strategy = ModelSignalStrategy(
+            task_type="regression",
+            buy_threshold=0.001,
+            sell_threshold=-0.001,
+        )
+        result = run_backtest(
+            prices, strategy,
+            initial_capital=10_000.0,
+            sizing_method=SizingMethod.KELLY,
+            kelly_half=False,
+            predicted_returns=predicted_returns,
+        )
+
+        equity = result.equity_curve
+        # Debe haber entrado en largo en algún momento.
+        assert any(s.position == Signal.LONG for s in result.steps), (
+            "La estrategia debería haber abierto una posición larga"
+        )
+        long_steps = [s for s in result.steps if s.position == Signal.LONG]
+        # Tamaño real: shares distinto de 0 en los pasos en largo.
+        assert any(s.shares != 0.0 for s in long_steps), (
+            "El largo debe tener tamaño económico real (shares != 0), no fantasma"
+        )
+        # Ningún step FLAT anterior a la apertura real debe haberse contado
+        # como trade ni como n_long_trades (posición fantasma).
+        first_long_idx = next(
+            i for i, s in enumerate(result.steps) if s.position == Signal.LONG
+        )
+        flat_before = result.steps[:first_long_idx]
+        assert all(not s.trade_executed for s in flat_before), (
+            "Los pasos FLAT durante el warm-up de volatilidad no deben "
+            "contarse como trade ejecutado (posición fantasma, B9)"
+        )
+        assert result.n_long_trades == 1, (
+            f"Solo la apertura real (con tamaño económico) debe contar como "
+            f"n_long_trades, obtuvo {result.n_long_trades}"
+        )
+        # La equity durante el tramo largo no debe quedarse plana.
+        long_dates = [s.date for s in long_steps]
+        long_equity = equity.loc[long_dates]
+        assert long_equity.nunique() > 1, (
+            "La equity debe variar día a día durante el tramo largo, no "
+            "quedarse plana (bug del largo fantasma, B9)"
+        )
+        # En una subida sostenida, un largo real debe ser rentable: la
+        # equity al final del tramo largo debe superar la del inicio.
+        assert long_equity.iloc[-1] > long_equity.iloc[0], (
+            f"Largo rentable esperado en subida sostenida: "
+            f"equity inicial={long_equity.iloc[0]:.2f} "
+            f"final={long_equity.iloc[-1]:.2f}"
+        )
+
+    def test_kelly_continuous_units_weekly_vs_daily(self):
+        """
+        B8: Kelly continuo debe convertir predicted_return (retorno a
+        horizonte h de la granularidad) a un retorno diario equivalente
+        antes de dividir entre la varianza diaria de _asset_volatility.
+
+        Con la MISMA predicted_return bruta y la MISMA serie de precios
+        (misma volatilidad diaria), un modelo 'weekly' (horizon=1 → cubre
+        5 días de cotización) debe producir una sizing_fraction menor que
+        un modelo 'daily' (horizon=1 → cubre 1 día) -- factor ~5, antes de
+        que KELLY_MAX_FRACTION entre a capar ninguno de los dos.
+        """
+        rng = np.random.default_rng(3)
+        n = 30
+        dates = pd.bdate_range("2022-01-03", periods=n)
+        # Volatilidad diaria realista (~2%) para que ninguna de las dos
+        # fracciones toque el cap KELLY_MAX_FRACTION=0.95.
+        prices = pd.Series(
+            100.0 * np.cumprod(1 + rng.normal(0.0, 0.02, n)),
+            index=dates, name="TEST",
+        )
+
+        def _sizing_fraction_at(granularity: str, horizon: int) -> float:
+            engine = BacktestEngine(
+                BuyAndHoldStrategy(),
+                sizing_method=SizingMethod.KELLY,
+                kelly_half=False,
+                granularity=granularity,
+                horizon=horizon,
+            )
+            engine.reset(prices)
+            last_result = None
+            for t in range(n):
+                # predicted_return pequeña y constante -- lejos del cap.
+                last_result = engine.step(t, predicted_return=0.0002)
+            return last_result.sizing_fraction
+
+        f_daily  = _sizing_fraction_at("daily", 1)
+        f_weekly = _sizing_fraction_at("weekly", 1)
+
+        assert f_daily > 0.0 and f_weekly > 0.0
+        assert f_weekly < f_daily, (
+            f"Con la misma predicted_return bruta, weekly (cubre 5 días) debe "
+            f"dar una fracción de Kelly menor que daily (cubre 1 día): "
+            f"daily={f_daily:.4f} weekly={f_weekly:.4f}"
+        )
+        ratio = f_daily / f_weekly
+        assert abs(ratio - 5.0) < 0.5, (
+            f"El ratio daily/weekly debería ser ≈5 (días cubiertos por "
+            f"semana), obtuvo {ratio:.2f}"
+        )
+
 
 class TestSharpeGranularity:
     """Corrección 3 — Sharpe y Calmar con granularidad correcta."""
@@ -882,6 +1119,74 @@ class TestSharpeGranularity:
         m_daily  = compute_all_metrics(eq, rets, granularity="daily")
         m_weekly = compute_all_metrics(eq, rets, granularity="weekly")
         assert m_daily["sharpe_ratio"] != m_weekly["sharpe_ratio"]
+
+
+class TestFinalizeAlwaysUsesDailyPeriods:
+    """
+    B1 — BacktestEngine.finalize() debe llamar a compute_all_metrics con los
+    períodos de la curva REAL: siempre diaria (periods_per_year=252), sea
+    cual sea `granularity`. `prices` en este motor son siempre precios de
+    cierre diarios (una fila por día de trading), así que Sharpe/Calmar/
+    retorno anualizado no deben cambiar si el caller pide granularity=
+    "weekly"/"monthly" -- ese parámetro solo debe gobernar el resample de
+    features y predicciones aguas arriba (api/routers/backtest.py), nunca
+    la frecuencia real de la curva de equity.
+
+    Con el código viejo (compute_all_metrics(..., granularity=granularity)),
+    este test fallaba: sharpe_ratio y calmar_ratio con granularity="monthly"
+    salían distintos (deflactados por sqrt(12) en vez de sqrt(252)) que con
+    granularity="daily", pese a ser exactamente la misma curva diaria.
+    """
+
+    def test_sharpe_identical_regardless_of_requested_granularity(self, synthetic_prices):
+        r_daily = run_backtest(
+            synthetic_prices, BuyAndHoldStrategy(),
+            initial_capital=10_000.0, granularity="daily",
+        )
+        r_monthly = run_backtest(
+            synthetic_prices, BuyAndHoldStrategy(),
+            initial_capital=10_000.0, granularity="monthly",
+        )
+        assert r_daily.metrics["sharpe_ratio"] == pytest.approx(
+            r_monthly.metrics["sharpe_ratio"], rel=1e-9
+        ), (
+            f"sharpe_ratio no debería depender de `granularity`: "
+            f"daily={r_daily.metrics['sharpe_ratio']}, "
+            f"monthly={r_monthly.metrics['sharpe_ratio']}"
+        )
+
+    def test_calmar_and_annualized_return_identical_regardless_of_granularity(
+        self, synthetic_prices
+    ):
+        r_daily = run_backtest(
+            synthetic_prices, BuyAndHoldStrategy(),
+            initial_capital=10_000.0, granularity="daily",
+        )
+        r_weekly = run_backtest(
+            synthetic_prices, BuyAndHoldStrategy(),
+            initial_capital=10_000.0, granularity="weekly",
+        )
+        assert r_daily.metrics["calmar_ratio"] == pytest.approx(
+            r_weekly.metrics["calmar_ratio"], rel=1e-9
+        )
+        assert r_daily.metrics["annualized_return_pct"] == pytest.approx(
+            r_weekly.metrics["annualized_return_pct"], rel=1e-9
+        )
+
+    def test_matches_direct_daily_sharpe_computation(self, synthetic_prices):
+        """El Sharpe de finalize() con granularity='monthly' debe coincidir
+        con sharpe_ratio(daily_returns, granularity='daily') calculado a
+        mano sobre la misma curva -- no con periods_per_year=12."""
+        result = run_backtest(
+            synthetic_prices, BuyAndHoldStrategy(),
+            initial_capital=10_000.0, granularity="monthly",
+        )
+        daily_rets = pd.Series(
+            [s.daily_return for s in result.steps],
+            index=[s.date for s in result.steps],
+        )
+        expected = sharpe_ratio(daily_rets, risk_free_annual=0.0, granularity="daily")
+        assert result.metrics["sharpe_ratio"] == pytest.approx(round(expected, 4), abs=1e-4)
 
 
 class TestForceLiquidation:
@@ -1032,6 +1337,169 @@ class TestWashSaleForwardDirection:
         # Sin recompra posterior en 61 días → expire la confirma como computable
         confirmed = tracker.expire_pending_losses(as_of_date=date(2023, 8, 5))
         assert confirmed == 500.0, f"expire debe devolver 500€, obtuvo {confirmed}"
+
+
+class TestWashSaleEngineIntegration:
+    """
+    Items 4b/4c/4d (tanda backend 2, B5): integración BacktestEngine +
+    WashSaleTracker de extremo a extremo -- reconstrucción del bug real
+    que causaba el hueco de 28.046,15€ entre net_gain_before_tax y
+    (final_capital - total_contributed) en la evidencia (ver
+    AUDITORIA_B5.md): un único lote LONG de ida y vuelta, sin ninguna otra
+    compra cerca, se diferia a sí mismo (last_buy_date == fecha de compra
+    del propio lote que se vendía) y, como expire_pending_losses() nunca
+    se llamaba desde el motor, esa pérdida quedaba excluida del cómputo
+    fiscal para siempre.
+    """
+
+    @staticmethod
+    def _step_prices(*closes: float, start: str = "2022-01-03") -> pd.Series:
+        dates = pd.bdate_range(start, periods=len(closes))
+        return pd.Series(list(closes), index=dates, name="TEST")
+
+    def test_single_round_trip_loss_not_deferred_and_fully_computable(self):
+        """
+        B5b: compra único día, vende con pérdida, SIN ninguna otra compra
+        cerca -- la pérdida no debe diferirse (no hay recompra genuina) y
+        debe aparecer COMPLETA e inmediatamente en net_gain_before_tax.
+        Antes del fix, el modo legado autodiferiría esta pérdida
+        (last_buy_date == fecha de compra del propio lote) y, al no
+        llamarse nunca expire_pending_losses(), desaparecía del todo.
+        """
+        prices = self._step_prices(100, 100, 100, 90, 90, 90, 90, 90, 90, 90)
+        strategy = ModelSignalStrategy(
+            task_type="regression", buy_threshold=0.001, sell_threshold=-0.001,
+        )
+        preds = pd.Series(
+            [0.01, 0.01, 0.01, -0.01, -0.01, -0.01, -0.01, -0.01, -0.01, -0.01],
+            index=prices.index,
+        )
+        result = run_backtest(
+            prices, strategy, initial_capital=10_000.0,
+            predicted_returns=preds, tax_regime=None,
+        )
+        assert result.n_trades > 0, "sanity: la estrategia debe haber operado"
+        assert result.tax_summary["wash_sale_deferred_eur"] == 0.0, (
+            "Sin ninguna otra compra cerca, no debe diferirse ninguna pérdida"
+        )
+        assert result.tax_summary["net_gain_before_tax"] < 0.0, (
+            "La pérdida realizada debe aparecer completa en net_gain_before_tax, "
+            f"obtuvo {result.tax_summary['net_gain_before_tax']}"
+        )
+
+    def test_genuine_repurchase_flagged_but_total_unaffected(self):
+        """
+        B5b/c: con una recompra GENUINA dentro de la ventana tras una venta
+        con pérdida, la pérdida SÍ se marca diferida (wash_sale_deferred_eur
+        > 0) -- pero como expire_pending_losses() se llama siempre al
+        cierre (B5c), el total net_gain_before_tax coincide con la suma
+        BRUTA de todas las operaciones (el diferimiento no hace desaparecer
+        nada, solo lo señala para reporting/auditoría).
+        """
+        # LONG día0-2 (100->100), vende con pérdida día3 (100->80), FLAT unos
+        # días, recompra LONG día6 (dentro de 61 días) y mantiene hasta el final.
+        prices = self._step_prices(100, 100, 100, 80, 80, 80, 82, 85, 90, 95)
+        preds = pd.Series(
+            [0.01, 0.01, 0.01, -0.01, 0.0, 0.0, 0.01, 0.01, 0.01, 0.01],
+            index=prices.index,
+        )
+        strategy = ModelSignalStrategy(
+            task_type="regression", buy_threshold=0.001, sell_threshold=-0.001,
+        )
+        result = run_backtest(
+            prices, strategy, initial_capital=10_000.0,
+            predicted_returns=preds, tax_regime=TaxRegime.IRPF_INDIVIDUAL,
+            force_liquidation=True,
+        )
+        assert result.tax_summary["wash_sale_deferred_eur"] > 0.0, (
+            "La recompra dentro de la ventana debe marcar la pérdida como diferida"
+        )
+        gross_raw = result.tax_summary["gross_gain_eur"] + result.tax_summary["gross_loss_eur"]
+        assert result.tax_summary["net_gain_before_tax"] == pytest.approx(gross_raw, abs=0.01), (
+            "expire_pending_losses() confirma siempre al cierre -- el total no "
+            "debe cambiar por haberse marcado como diferido"
+        )
+
+    def test_expire_pending_losses_called_total_deferred_zero_after_finalize(self):
+        """B5c: tras finalize(), total_deferred_loss del tracker debe quedar
+        en 0.0 -- expire_pending_losses() se invoca siempre al cierre."""
+        prices = self._step_prices(100, 100, 100, 90, 90, 90, 90, 90, 90, 90)
+        preds = pd.Series(
+            [0.01, 0.01, 0.01, -0.01, -0.01, -0.01, -0.01, -0.01, -0.01, -0.01],
+            index=prices.index,
+        )
+        strategy = ModelSignalStrategy(
+            task_type="regression", buy_threshold=0.001, sell_threshold=-0.001,
+        )
+        engine = BacktestEngine(strategy, initial_capital=10_000.0)
+        engine.reset(prices)
+        for t in range(len(prices)):
+            engine.step(t, predicted_return=float(preds.iloc[t]))
+        engine.finalize(tax_regime=None)
+        assert engine._wash_tracker.total_deferred_loss == 0.0
+
+    def test_short_positions_never_touch_wash_tracker(self):
+        """
+        B5d: las posiciones cortas nunca deben interactuar con
+        WashSaleTracker -- lots/purchase_log deben quedar vacíos en un
+        backtest que solo abre cortos.
+        """
+        prices = self._step_prices(100, 95, 90, 95, 100, 95, 90, 85, 90, 95)
+        preds = pd.Series([-0.01] * len(prices), index=prices.index)
+        strategy = ModelSignalStrategy(
+            task_type="regression", buy_threshold=0.001, sell_threshold=-0.001,
+            allow_short=True,
+        )
+        engine = BacktestEngine(
+            strategy, initial_capital=10_000.0, allow_short=True,
+        )
+        engine.reset(prices)
+        for t in range(len(prices)):
+            engine.step(t, predicted_return=float(preds.iloc[t]))
+        engine.finalize(tax_regime=None)
+        assert any(s.position == Signal.SHORT for s in engine._steps)
+        assert engine._wash_tracker.lots == []
+        assert engine._wash_tracker.purchase_log == []
+
+    def test_contribution_driven_purchases_appear_in_purchase_log(self):
+        """
+        B5b: "incluidas las de las aportaciones" -- las compras forzadas
+        por aportaciones periódicas (BuyAndHoldStrategy/MeanReversion)
+        deben quedar registradas en purchase_log, igual que las compras de
+        la estrategia, para que check_wash_sale en modo completo pueda
+        detectarlas como recompra genuina.
+        """
+        from data_pipeline.backtest.backtest_engine import (
+            PeriodicContributionSchedule, ContributionTranche,
+            _first_trading_day_by_month, _get_active_tranche, _is_contribution_date,
+        )
+        # ~2 meses de días hábiles -- suficiente para que la aportación
+        # mensual dispare al menos una vez además de la compra inicial
+        # (B3b: el primer día nunca aporta).
+        prices = self._step_prices(*[100.0] * 45, start="2022-01-03")
+        schedule = PeriodicContributionSchedule(
+            tranches=[ContributionTranche(amount=100.0, frequency="monthly")]
+        )
+        engine = BacktestEngine(BuyAndHoldStrategy(), initial_capital=1_000.0)
+        engine.reset(prices)
+        trading_days_by_month = _first_trading_day_by_month(prices.index)
+        schedule_event_count = 0
+        for t in range(len(prices)):
+            idx = prices.index[t]
+            dt = idx.date()
+            engine.step(t, step_date=dt)
+            if t > 0:
+                active = _get_active_tranche(schedule.tranches, dt, schedule_event_count)
+                if active is not None and _is_contribution_date(
+                    dt, active.frequency, prices.index[0].date(), trading_days_by_month
+                ):
+                    engine.process_contribution_event(dt, active.amount, float(prices.iloc[t]))
+                    schedule_event_count += 1
+        assert schedule_event_count >= 1, "El escenario debe disparar al menos una aportación"
+        assert len(engine._wash_tracker.purchase_log) >= 2, (
+            "purchase_log debe incluir la compra inicial Y la(s) compra(s) "
+            "forzadas por aportaciones"
+        )
 
 
 class TestBenchmarkEntryDate:

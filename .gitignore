@@ -16,7 +16,7 @@ htmlcov/
 # Node / Next
 node_modules/
 .next/
-tsconfig.tsbuildinfo
+*.tsbuildinfo
 
 # Datos y modelos (se regeneran localmente, no se publican)
 *.pkl
@@ -35,3 +35,40 @@ logs/
 # OS / WSL
 *:Zone.Identifier
 .DS_Store
+
+# Agente de auditoria: logs y ejecuciones (agent/examples/ si se versiona)
+agent/logs/
+agent/runs/
+crontab.bak
+
+# Copias de seguridad y dumps de base de datos
+*.bak
+*.backup
+*.sql.gz
+backups/
+
+# Artefactos de modelos
+*.joblib
+*.pt
+*.pth
+*.h5
+*.keras
+*.onnx
+
+# Claves, certificados privados y SSH
+*.pem
+*.key
+caddy/certs/*key*
+.ssh/
+.ssh_keys/
+*-key.json
+*credentials*.json
+service_account*.json
+
+# Logs y salidas de aprovisionamiento
+deploy/crear_VM*
+deploy/vm_log.txt
+deploy/last_launch_response.json
+
+# Configuracion local de herramientas
+.claude/

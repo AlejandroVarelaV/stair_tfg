@@ -537,6 +537,37 @@ def _reconstruct_inference_X(
     return X.reindex(columns=feature_cols), y, dates
 
 
+def apply_scaler_state(
+    X: pd.DataFrame,
+    scaler_state: Optional[Dict[str, Any]],
+) -> pd.DataFrame:
+    """
+    Aplica en inferencia el StandardScaler del entrenamiento final (ridge/lasso).
+
+    Ridge/Lasso se entrenan sobre X escalada por training.py, pero el objeto
+    serializado no lleva el scaler: su estado vive en metadata.scaler_state
+    ("mean_", "scale_", "feature_names"). Toda ruta que llame a model.predict()
+    sobre X reconstruida debe pasar antes por aquí, exactamente una vez.
+
+    Las columnas _available no están en feature_names y quedan sin escalar.
+    scaler_state None (xgboost, rf, lstm, gru, pkl antiguos) → X sin tocar.
+    """
+    if scaler_state is None:
+        return X
+    from sklearn.preprocessing import StandardScaler  # noqa: PLC0415
+    scaler = StandardScaler()
+    scaler.mean_ = np.array(scaler_state["mean_"])
+    scaler.scale_ = np.array(scaler_state["scale_"])
+    scaler.n_features_in_ = len(scaler_state["mean_"])
+    cols_to_scale = [
+        c for c in scaler_state.get("feature_names", []) if c in X.columns
+    ]
+    if cols_to_scale:
+        X = X.copy()
+        X[cols_to_scale] = scaler.transform(X[cols_to_scale].values.astype(float))
+    return X
+
+
 # ---------------------------------------------------------------------------
 # Función 2: walk_forward_split
 # ---------------------------------------------------------------------------
@@ -1080,29 +1111,8 @@ def predict(
         quality_filter=metadata.get("quality_filter", ["ok", "warning"]),
     )
 
-    # ------------------------------------------------------------------
-    # Escalado en inferencia (solo si scaler_state fue persistido en metadata)
-    # Reconstruye el StandardScaler del entrenamiento final y transforma
-    # las value_cols. Las columnas _available permanecen sin escalar (no
-    # deben pasarse al scaler — su semántica binaria debe preservarse).
-    # Backward-compat: old .pkl sin scaler_state → metadata.get() devuelve
-    # None y el bloque se omite completamente.
-    # ------------------------------------------------------------------
-    _scaler_state = metadata.get("scaler_state")
-    if _scaler_state is not None:
-        from sklearn.preprocessing import StandardScaler as _InferSS  # noqa: PLC0415
-        _inf_scaler = _InferSS()
-        _inf_scaler.mean_ = np.array(_scaler_state["mean_"])
-        _inf_scaler.scale_ = np.array(_scaler_state["scale_"])
-        _inf_scaler.n_features_in_ = len(_scaler_state["mean_"])
-        _cols_to_scale = [
-            c for c in _scaler_state.get("feature_names", []) if c in X.columns
-        ]
-        if _cols_to_scale:
-            X = X.copy()
-            X[_cols_to_scale] = _inf_scaler.transform(
-                X[_cols_to_scale].values.astype(float)
-            )
+    # Escalado en inferencia (ridge/lasso); old .pkl sin scaler_state → no-op.
+    X = apply_scaler_state(X, metadata.get("scaler_state"))
 
     # Filtrar hasta as_of_date
     mask = dates <= pd.Timestamp(as_of_date)

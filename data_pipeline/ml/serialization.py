@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import dataclasses
 import glob
+import io
 import logging
 import os
 from dataclasses import dataclass, field
@@ -448,10 +449,28 @@ def load_model(model_path: str) -> Tuple[BaseForecaster, ModelMetadata]:
         )
 
     payload = joblib.load(model_path)
+    model, metadata = _validate_payload(payload, source=model_path)
 
+    logger.info(
+        "Modelo cargado: %s | %s",
+        model_path,
+        metadata.summary(),
+    )
+
+    return model, metadata
+
+
+def _validate_payload(payload: Any, source: str) -> Tuple[BaseForecaster, ModelMetadata]:
+    """
+    Valida y reconstruye (model, metadata) a partir de un payload ya
+    deserializado por joblib, sea cual sea el origen (disco o BD).
+
+    Compartida por load_model() y load_model_from_bytes() para que ambas
+    rutas de carga apliquen exactamente las mismas comprobaciones.
+    """
     if not isinstance(payload, dict):
         raise ValueError(
-            f"load_model(): el fichero '{model_path}' no contiene un dict. "
+            f"load_model(): '{source}' no contiene un dict. "
             f"Tipo encontrado: {type(payload).__name__}"
         )
 
@@ -484,11 +503,20 @@ def load_model(model_path: str) -> Tuple[BaseForecaster, ModelMetadata]:
             f"load_model(): metadata de tipo inesperado: {type(metadata_raw).__name__}"
         )
 
-    logger.info(
-        "Modelo cargado: %s | %s",
-        model_path,
-        metadata.summary(),
-    )
+    return model, metadata
+
+
+def load_model_from_bytes(data: bytes) -> Tuple[BaseForecaster, ModelMetadata]:
+    """
+    Carga un modelo y su metadata desde un buffer de bytes en memoria
+    (el payload joblib almacenado en model_artifacts.artifact), sin tocar
+    disco. Misma validación que load_model(); joblib.load() acepta
+    directamente un file-like object.
+    """
+    payload = joblib.load(io.BytesIO(data))
+    model, metadata = _validate_payload(payload, source="<bytes>")
+
+    logger.info("Modelo cargado desde bytes (BD) | %s", metadata.summary())
 
     return model, metadata
 
@@ -499,10 +527,12 @@ def load_model(model_path: str) -> Tuple[BaseForecaster, ModelMetadata]:
 
 
 def _run_tag_priority(run_tag: Optional[str]) -> int:
-    """Prioridad de run_tag para servir: hpo > default > legacy(None).
+    """Prioridad de run_tag: hpo > default > legacy(None).
 
-    Garantiza que el run HPO (el desplegado para HPO_MODELS daily) se sirva
-    antes que el default cuando ambos coexisten en disco tras el doble run.
+    NO decide qué pkl se sirve por sí sola — desde el reentreno mensual la
+    frescura (trained_at) manda. Esta prioridad solo se usa como desempate
+    cuando dos runs del mismo modelo comparten trained_at exacto (ver
+    get_best_model()).
     """
     if run_tag == "hpo":
         return 2
@@ -527,13 +557,28 @@ def get_best_model(
     Política de selección (anti cherry-pick):
     - Si ``run_tag`` se especifica: solo se consideran pkls con ese run_tag.
     - Si ``model_name`` se especifica: entre todos los pkls de ese modelo
-      se elige el de mayor prioridad de run_tag (hpo > default > legacy),
-      usando trained_at como desempate. Nunca se rankean hpo vs default
-      por métrica OOS (eso sería cherry-pick prohibido).
+      se elige el de trained_at más reciente. run_tag (hpo > default >
+      legacy) solo desempata a igualdad EXACTA de trained_at. Nunca se
+      rankean hpo vs default por métrica OOS (eso sería cherry-pick
+      prohibido) — el criterio es temporal, no de rendimiento: un
+      reentreno nuevo con run_tag='default' gana a un 'hpo' de un
+      reentreno anterior precisamente porque es más reciente, nunca
+      porque su oos_sharpe sea mejor o peor.
     - Si ``model_name=None``: primero se deduplica por model_name usando
-      prioridad de run_tag; luego se elige el mejor modelo por oos_sharpe.
-      Esto garantiza que se comparan modelos distintos (xgboost vs ridge),
-      nunca dos runs del mismo modelo.
+      esa misma política de frescura; luego se elige el mejor modelo por
+      oos_sharpe. Esto garantiza que se comparan modelos distintos
+      (xgboost vs ridge), nunca dos runs del mismo modelo.
+
+    NOTA sobre trained_at: es el timestamp del INICIO del entrenamiento, no
+    el de su finalización ni el de guardado en disco (ver corrección M1 del
+    informe de auditoría — save_model() nunca lo sobrescribe). Dos runs
+    lanzados el mismo día se ordenan por cuándo EMPEZARON, no por cuándo
+    terminaron: un run largo (p.ej. GRU con HPO, >2h) puede empezar antes
+    que otro más corto y aun así perder el desempate de frescura frente a él
+    aunque termine después. Evidencia: run id=540 con trained_at=18:34 y
+    .pkl con timestamp 20:52 en el nombre — 138 min de diferencia. Con
+    cadencia mensual esto es inocuo (los runs del mismo mes no compiten
+    entre sí en la práctica), pero es la semántica real de la comparación.
 
     Parameters
     ----------
@@ -671,14 +716,15 @@ def get_best_model(
             per_model_best[mname] = (model, metadata, primary_score)
         else:
             _, existing_meta, _ = per_model_best[mname]
-            # Desempate anti cherry-pick: prioridad de run_tag (hpo > default > legacy),
-            # luego trained_at. Nunca se usa la métrica OOS para elegir entre runs
-            # del mismo modelo — eso sería cherry-pick prohibido.
-            new_priority = _run_tag_priority(metadata.run_tag)
-            old_priority = _run_tag_priority(existing_meta.run_tag)
-            if new_priority > old_priority or (
-                new_priority == old_priority
-                and metadata.is_fresher_than(existing_meta)
+            # Política anti cherry-pick: la frescura manda. trained_at decide
+            # primero; run_tag (hpo > default > legacy) solo desempata a
+            # igualdad EXACTA de trained_at. Nunca se usa la métrica OOS para
+            # elegir entre runs del mismo modelo — eso sería cherry-pick
+            # prohibido — y el criterio nuevo tampoco lo es: es temporal, no
+            # de rendimiento (ver docstring de get_best_model()).
+            if metadata.is_fresher_than(existing_meta) or (
+                metadata.trained_at == existing_meta.trained_at
+                and _run_tag_priority(metadata.run_tag) > _run_tag_priority(existing_meta.run_tag)
             ):
                 per_model_best[mname] = (model, metadata, primary_score)
 
@@ -808,3 +854,229 @@ def list_available_models(
     )
 
     return results
+
+
+# ---------------------------------------------------------------------------
+# Persistencia del artifact en BD (model_artifacts, migración 034)
+# ---------------------------------------------------------------------------
+#
+# El disco del worker (donde save_model() escribe el .pkl) no es accesible
+# desde el droplet que sirve /api/v1/predictions/model en producción. La BD
+# es la fuente de verdad compartida: el mismo payload joblib que se escribe
+# a disco se guarda además como bytea en model_artifacts, ligado 1:1 al
+# model_run vía FK UNIQUE. El disco sigue siendo el destino primario de
+# save_model() — esto es una copia adicional, no un reemplazo.
+
+
+def store_model_artifact(db_url: str, model_run_id: int, model_path: str) -> int:
+    """
+    Lee el .pkl ya escrito por save_model() en `model_path` y lo persiste
+    en model_artifacts, ligado a `model_run_id`.
+
+    Idempotente: ON CONFLICT (model_run_id) DO UPDATE, para que reintentar
+    tras un fallo parcial no lance IntegrityError.
+
+    Returns
+    -------
+    int
+        Tamaño en bytes del artifact almacenado.
+
+    Raises
+    ------
+    FileNotFoundError
+        Si `model_path` no existe.
+    """
+    from sqlalchemy import create_engine, text  # noqa: PLC0415
+
+    if not os.path.exists(model_path):
+        raise FileNotFoundError(
+            f"store_model_artifact(): fichero no encontrado: '{model_path}'"
+        )
+
+    with open(model_path, "rb") as f:
+        artifact_bytes = f.read()
+    size_bytes = len(artifact_bytes)
+
+    engine = create_engine(db_url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                INSERT INTO model_artifacts (model_run_id, artifact, size_bytes)
+                VALUES (:model_run_id, :artifact, :size_bytes)
+                ON CONFLICT (model_run_id) DO UPDATE SET
+                    artifact    = EXCLUDED.artifact,
+                    size_bytes  = EXCLUDED.size_bytes,
+                    created_at  = now()
+                """
+            ),
+            {
+                "model_run_id": model_run_id,
+                "artifact": artifact_bytes,
+                "size_bytes": size_bytes,
+            },
+        )
+    engine.dispose()
+
+    logger.info(
+        "model_artifacts: artifact almacenado para model_run_id=%d (%d bytes, origen=%s).",
+        model_run_id,
+        size_bytes,
+        model_path,
+    )
+
+    return size_bytes
+
+
+# ---------------------------------------------------------------------------
+# Persistencia de los inputs del DSR (dsr_inputs, migración 036)
+# ---------------------------------------------------------------------------
+#
+# Los 6 agregados que definen el Deflated Sharpe Ratio de un model_run
+# (sr_obs_annualized, sr_std_across_trials_annualized, skewness, kurtosis,
+# t_obs, n_trials — parámetros de metrics_sharpe.dsr_from_annualized) se
+# persisten aquí para auditabilidad y recomputación, ligados 1:1 al
+# model_run vía FK UNIQUE. Ambos pipelines que calculan DSR (hpo.py y el
+# caso B del worker, ver run_job_worker.py::_handle_retrain_from_optimize)
+# llaman a este helper.
+
+
+def persist_dsr_inputs(
+    db_url: str,
+    model_run_id: int,
+    inputs: Dict[str, Any],
+    source: str,
+    source_optimize_job_id: Optional[int] = None,
+) -> None:
+    """
+    Inserta o actualiza la fila de dsr_inputs para `model_run_id`.
+
+    Idempotente: ON CONFLICT (model_run_id) DO UPDATE, para que reentrenar
+    el mismo model_run (mismo ticker/model_name/granularity/horizon/
+    trained_at, ver ON CONFLICT de _register_model_run) actualice la fila
+    en lugar de duplicarla.
+
+    Parameters
+    ----------
+    inputs : dict
+        Debe contener las 6 claves: sr_obs_annualized,
+        sr_std_across_trials_annualized, skewness, kurtosis, t_obs,
+        n_trials.
+    source : str
+        'hpo' (hpo.py, dentro del propio entrenamiento) o 'optimize_job'
+        (caso B, heredado de un job 'optimize' — ver
+        source_optimize_job_id).
+    source_optimize_job_id : int, opcional
+        FK al job 'optimize' del que se heredaron los inputs. Solo
+        aplica cuando source='optimize_job'.
+    """
+    from sqlalchemy import create_engine, text  # noqa: PLC0415
+
+    engine = create_engine(db_url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                INSERT INTO dsr_inputs (
+                    model_run_id, sr_obs_annualized,
+                    sr_std_across_trials_annualized, skewness, kurtosis,
+                    t_obs, n_trials, source, source_optimize_job_id
+                ) VALUES (
+                    :model_run_id, :sr_obs_annualized,
+                    :sr_std_across_trials_annualized, :skewness, :kurtosis,
+                    :t_obs, :n_trials, :source, :source_optimize_job_id
+                )
+                ON CONFLICT (model_run_id) DO UPDATE SET
+                    sr_obs_annualized                = EXCLUDED.sr_obs_annualized,
+                    sr_std_across_trials_annualized   = EXCLUDED.sr_std_across_trials_annualized,
+                    skewness                          = EXCLUDED.skewness,
+                    kurtosis                           = EXCLUDED.kurtosis,
+                    t_obs                              = EXCLUDED.t_obs,
+                    n_trials                            = EXCLUDED.n_trials,
+                    source                              = EXCLUDED.source,
+                    source_optimize_job_id              = EXCLUDED.source_optimize_job_id
+                """
+            ),
+            {
+                "model_run_id": model_run_id,
+                "sr_obs_annualized": inputs["sr_obs_annualized"],
+                "sr_std_across_trials_annualized": inputs["sr_std_across_trials_annualized"],
+                "skewness": inputs["skewness"],
+                "kurtosis": inputs["kurtosis"],
+                "t_obs": inputs["t_obs"],
+                "n_trials": inputs["n_trials"],
+                "source": source,
+                "source_optimize_job_id": source_optimize_job_id,
+            },
+        )
+    engine.dispose()
+
+    logger.info(
+        "dsr_inputs: fila persistida para model_run_id=%d (source=%s, source_optimize_job_id=%s).",
+        model_run_id,
+        source,
+        source_optimize_job_id,
+    )
+
+
+def get_model_run(db_url: str, model_run_id: int) -> Optional[Dict[str, Any]]:
+    """
+    Lee una fila de model_runs por id. None si no existe.
+
+    Usado por el endpoint de predicción (api/routers/predictions.py) para
+    resolver ownership (owner_user_id) y metadata de presentación
+    (optuna_dsr, source_optimize_job_id) antes de cargar el artifact.
+    """
+    from sqlalchemy import create_engine, text  # noqa: PLC0415
+
+    engine = create_engine(db_url)
+    with engine.connect() as conn:
+        row = (
+            conn.execute(
+                text(
+                    """
+                    SELECT id, ticker, model_name, granularity, horizon, task_type,
+                           owner_user_id, source_optimize_job_id, optuna_dsr,
+                           oos_sharpe, directional_acc, trained_at
+                    FROM model_runs
+                    WHERE id = :model_run_id
+                    """
+                ),
+                {"model_run_id": model_run_id},
+            )
+            .mappings()
+            .first()
+        )
+    engine.dispose()
+    return dict(row) if row else None
+
+
+def load_model_artifact(
+    db_url: str, model_run_id: int
+) -> Optional[Tuple[BaseForecaster, ModelMetadata]]:
+    """
+    Carga (model, metadata) desde model_artifacts para `model_run_id`,
+    sin tocar disco. None si no hay artifact almacenado para ese model_run
+    (p.ej. model_runs públicos anteriores a la migración 034).
+    """
+    from sqlalchemy import create_engine, text  # noqa: PLC0415
+
+    engine = create_engine(db_url)
+    with engine.connect() as conn:
+        row = (
+            conn.execute(
+                text(
+                    "SELECT artifact FROM model_artifacts WHERE model_run_id = :model_run_id"
+                ),
+                {"model_run_id": model_run_id},
+            )
+            .mappings()
+            .first()
+        )
+    engine.dispose()
+
+    if row is None:
+        return None
+
+    artifact_bytes = bytes(row["artifact"])
+    return load_model_from_bytes(artifact_bytes)

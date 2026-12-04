@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useMemo, useEffect } from "react";
-import { useTranslations } from "next-intl";
+import { useTranslations, useLocale } from "next-intl";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { clsx } from "clsx";
 import { Card } from "@/components/common/Card";
@@ -12,19 +12,40 @@ import {
   SIZING_METHODS,
   BACKTEST_DEFAULTS,
 } from "@/lib/constants/backtest";
+import { MARKET_DATA_MIN_DATE } from "@/lib/constants/market-data";
+import { todayISO, formatISODateLong } from "@/lib/utils/date-window";
 import type { BacktestRequest, StrategyName, SizingMethod, TaxRegime, PeriodicContributions } from "@/lib/api/types";
 import { LupaTooltip } from "@/components/common/LupaTooltip";
+import { ModelSelector, type ModelPerfInfo } from "@/components/common/ModelSelector";
+import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { useModelsPerformance } from "@/lib/api/hooks";
 import { useStudyBestParams } from "@/lib/api/hooks/useOptimization";
+import { useAuthStatus } from "@/lib/auth/useAuthStatus";
 import { validHorizons } from "@/lib/utils/valid-horizons";
 
 const OPTUNA_SIMULACION_MODELS = new Set(["xgboost", "xgboost_clf", "random_forest", "random_forest_clf"]);
+
+const THRESHOLD_CONFIG = {
+  regression:     { min: -0.1, max: 0.1, step: 0.001, buyDefault: 0.001, sellDefault: -0.001 },
+  classification: { min: 0,    max: 1,   step: 0.01,  buyDefault: 0.5,   sellDefault: 0.5 },
+} as const;
+
+function taskTypeOf(modelName: string): "regression" | "classification" {
+  return BACKTEST_MODELS.find((m) => m.name === modelName)?.task_type ?? "regression";
+}
+
 import { ContributionsSection } from "./ContributionsSection";
-import { BrokerCostSelector, type CostParams } from "@/components/BrokerCostSelector";
+import { BACKTEST_FORM_KEY } from "@/lib/auth/sessionScopedStorage";
+import {
+  BrokerCostSelector,
+  type CostParams,
+  MIN_COMMISSION,
+  MAX_COMMISSION,
+  MIN_SLIPPAGE,
+  MAX_SLIPPAGE,
+} from "@/components/BrokerCostSelector";
 
 // ─── sessionStorage helpers (safe in SSR / private-mode) ─────────────────────
-
-const FORM_KEY = "backtest_last_form";
 
 interface PersistedForm {
   values:        BacktestFormValues;
@@ -69,6 +90,8 @@ export interface BacktestFormValues {
 interface Props {
   onSubmit: (params: BacktestRequest) => void;
   isLoading: boolean;
+  /** Called after the form resets to defaults so the parent can clear its result state too. */
+  onReset?: () => void;
 }
 
 function toBacktestRequest(
@@ -97,9 +120,12 @@ function toBacktestRequest(
   };
 }
 
-export function BacktestSetupForm({ onSubmit, isLoading }: Props) {
+export function BacktestSetupForm({ onSubmit, isLoading, onReset }: Props) {
   const t  = useTranslations("simulacion.form");
   const tT = useTranslations("simulacion.tooltips");
+  const tFamilies = useTranslations("modelos.families");
+  const locale = useLocale();
+  const today = todayISO();
 
   const _defaults: BacktestFormValues = {
     strategy_name:    "buy_and_hold",
@@ -122,19 +148,20 @@ export function BacktestSetupForm({ onSubmit, isLoading }: Props) {
 
   // Restore form values from sessionStorage so they survive locale/theme changes.
   const [values, setValues] = useState<BacktestFormValues>(
-    () => safeGet<PersistedForm>(FORM_KEY)?.values ?? _defaults,
+    () => safeGet<PersistedForm>(BACKTEST_FORM_KEY)?.values ?? _defaults,
   );
 
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [contributions, setContributions] = useState<PeriodicContributions | null>(
-    () => safeGet<PersistedForm>(FORM_KEY)?.contributions ?? null,
+    () => safeGet<PersistedForm>(BACKTEST_FORM_KEY)?.contributions ?? null,
   );
 
   // Persist form state every time values or contributions change.
   useEffect(() => {
-    safeSet(FORM_KEY, { values, contributions } satisfies PersistedForm);
+    safeSet(BACKTEST_FORM_KEY, { values, contributions } satisfies PersistedForm);
   }, [values, contributions]);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
 
   // Naipe pattern: pre-fetch all 3 horizons for the selected granularity so
   // granularity switches are instant (cache warm, no cold-cache flicker).
@@ -149,11 +176,15 @@ export function BacktestSetupForm({ onSubmit, isLoading }: Props) {
   const perfData = values.horizon === 1 ? perfH1 : values.horizon === 5 ? perfH5 : perfH21;
 
   const perfMap = useMemo(() => {
-    const map = new Map<string, string>();
+    const map = new Map<string, ModelPerfInfo>();
     if (!perfData?.models) return map;
     for (const item of perfData.models) {
       const s = item.oos_metrics?.sharpe_ratio_oos;
-      if (s != null) map.set(item.model_name, `Sharpe ${s.toFixed(2)}`);
+      map.set(item.model_name, {
+        sharpeLabel:  s != null ? `Sharpe ${s.toFixed(2)}` : undefined,
+        isDegenerate: item.is_degenerate === true,
+        lowSignal:    item.low_signal === true,
+      });
     }
     return map;
   }, [perfData]);
@@ -176,32 +207,117 @@ export function BacktestSetupForm({ onSubmit, isLoading }: Props) {
       setValidationError(t("errorDateOrder"));
       return;
     }
+    // El form usa noValidate (la validación nativa sale en el idioma del
+    // navegador, no en el de la página): aquí se replican los min/max de los
+    // inputs con mensajes traducidos.
+    if (values.start_date < MARKET_DATA_MIN_DATE) {
+      setValidationError(
+        t("errorStartBeforeData", { date: formatISODateLong(MARKET_DATA_MIN_DATE, locale) }),
+      );
+      return;
+    }
+    if (values.end_date > today) {
+      setValidationError(t("errorEndAfterToday"));
+      return;
+    }
     if (values.strategy_name === "model_signal" && !values.model_name) {
       setValidationError(t("errorModel"));
+      return;
+    }
+    // Campos del bloque avanzado: se abre para que el campo culpable se vea.
+    const outOfRange = (v: number, min: number, max: number) =>
+      !Number.isFinite(v) || v < min || v > max;
+    if (
+      outOfRange(values.buy_threshold,  thresholdConfig.min, thresholdConfig.max) ||
+      outOfRange(values.sell_threshold, thresholdConfig.min, thresholdConfig.max)
+    ) {
+      setAdvancedOpen(true);
+      setValidationError(t("errorThresholdRange", { min: thresholdConfig.min, max: thresholdConfig.max }));
+      return;
+    }
+    if (outOfRange(values.commission_bps, MIN_COMMISSION, MAX_COMMISSION)) {
+      setAdvancedOpen(true);
+      setValidationError(t("errorCommissionRange", { min: MIN_COMMISSION, max: MAX_COMMISSION }));
+      return;
+    }
+    if (outOfRange(values.slippage_bps, MIN_SLIPPAGE, MAX_SLIPPAGE)) {
+      setAdvancedOpen(true);
+      setValidationError(t("errorSlippageRange", { min: MIN_SLIPPAGE, max: MAX_SLIPPAGE }));
+      return;
+    }
+    const badContributionCount = contributions?.tranches.some(
+      (tr) => tr.start_contribution_n != null
+        && (!Number.isInteger(tr.start_contribution_n) || tr.start_contribution_n < 1),
+    );
+    if (badContributionCount) {
+      setValidationError(t("errorContributionCount"));
       return;
     }
     setValidationError(null);
     onSubmit(toBacktestRequest(values, contributions));
   }
 
+  function handleReset() {
+    setValues(_defaults);
+    setContributions(null);
+    setAdvancedOpen(false);
+    setValidationError(null);
+    onReset?.();
+  }
+
+  function confirmReset() {
+    handleReset();
+    setShowResetConfirm(false);
+  }
+
   const regressionModels = BACKTEST_MODELS.filter((m) => m.task_type === "regression");
   const classificationModels = BACKTEST_MODELS.filter((m) => m.task_type === "classification");
 
+  const selectedTaskType = taskTypeOf(values.model_name);
+  const thresholdConfig = THRESHOLD_CONFIG[selectedTaskType];
+
+  function handleModelChange(newModelName: string) {
+    const prevTaskType = taskTypeOf(values.model_name);
+    const newTaskType = taskTypeOf(newModelName);
+    if (newTaskType !== prevTaskType) {
+      const cfg = THRESHOLD_CONFIG[newTaskType];
+      setValues((prev) => ({
+        ...prev,
+        model_name: newModelName,
+        buy_threshold: cfg.buyDefault,
+        sell_threshold: cfg.sellDefault,
+      }));
+    } else {
+      patch("model_name", newModelName);
+    }
+  }
+
   // Optuna info-box: read-only best params for tree models in model_signal.
-  // Single query using the user-selected granularity + horizon.
+  // Single query using the user-selected granularity + horizon. Los estudios
+  // son por-usuario: un anónimo no tiene ninguno, así que la query ni se
+  // dispara (evita un 401 inútil) ni el info-box aparece — página de demo,
+  // sin CTA de login que la moleste.
   const isOptunaModel = values.strategy_name === "model_signal" && OPTUNA_SIMULACION_MODELS.has(values.model_name);
   const taskTypeForOptuna = values.model_name.endsWith("_clf") ? "classification" : "regression";
+  // isOptunaModel && isAuthed cubre las 3 ramas: loading/anonymous ->
+  // ambas colapsan a false -> ni se dispara la query ni aparece el
+  // info-box (comportamiento ya correcto para "página de demo, no molestar").
+  const authStatus = useAuthStatus();
+  const isAuthed = authStatus === "authenticated";
+  // Mientras se resuelve la sesión, el panel ignora el submit (ni petición
+  // ni demo): deshabilitar el botón evita un clic sin reacción visible.
+  const submitDisabled = isLoading || authStatus === "loading";
   const optunaQ = useStudyBestParams({
     modelName:   values.model_name,
     granularity: values.granularity,
     horizon:     values.horizon,
     taskType:    taskTypeForOptuna,
-    enabled:     isOptunaModel,
+    enabled:     isOptunaModel && isAuthed,
   });
 
   return (
     <Card padding="md" className="space-y-5">
-      <form onSubmit={handleSubmit} className="space-y-5">
+      <form noValidate onSubmit={handleSubmit} className="space-y-5">
 
         {/* Estrategia */}
         <div className="space-y-1.5">
@@ -229,43 +345,31 @@ export function BacktestSetupForm({ onSubmit, isLoading }: Props) {
 
         {/* Selector de modelo — solo para model_signal */}
         {values.strategy_name === "model_signal" && (
-          <LupaTooltip explanation={tT("modelSelector")}>
           <div className="space-y-1.5">
-            <label
-              htmlFor="model_name"
-              className="block text-xs font-ui font-semibold text-[var(--text-muted)] uppercase tracking-wider"
-            >
-              {t("model")}
-            </label>
-            <select
-              id="model_name"
-              value={values.model_name}
-              onChange={(e) => patch("model_name", e.target.value)}
-              className="w-full px-3 py-2 rounded-md text-sm font-ui bg-[var(--bg-card)] border border-[var(--border)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)] transition-colors"
-            >
-              <optgroup label={t("modelRegression")}>
-                {regressionModels.map((m) => {
-                  const metric = perfMap.get(m.name);
-                  return (
-                    <option key={m.name} value={m.name}>
-                      {metric ? `${m.label} — ${metric}` : m.label}
-                    </option>
-                  );
-                })}
-              </optgroup>
-              <optgroup label={t("modelClassification")}>
-                {classificationModels.map((m) => {
-                  const metric = perfMap.get(m.name);
-                  return (
-                    <option key={m.name} value={m.name}>
-                      {metric ? `${m.label} — ${metric}` : m.label}
-                    </option>
-                  );
-                })}
-              </optgroup>
-            </select>
+            <LupaTooltip explanation={tT("modelSelector")}>
+              <label className="block text-xs font-ui font-semibold text-[var(--text-muted)] uppercase tracking-wider w-fit">
+                {t("model")}
+              </label>
+            </LupaTooltip>
+            <ModelSelector
+              groups={[
+                {
+                  heading: t("modelRegression"),
+                  models: regressionModels.map((m) => ({ name: m.name, label: tFamilies(m.name as Parameters<typeof tFamilies>[0]) })),
+                },
+                {
+                  heading: t("modelClassification"),
+                  models: classificationModels.map((m) => ({ name: m.name, label: tFamilies(m.name as Parameters<typeof tFamilies>[0]) })),
+                },
+              ]}
+              perfMap={perfMap}
+              selected={values.model_name}
+              onSelect={handleModelChange}
+              degenerateTooltip={tT("modelDegenerateTooltip")}
+              lowSignalTooltip={tT("modelLowSignalTooltip")}
+              lowSignalTag={t("modelLowSignalTag")}
+            />
           </div>
-          </LupaTooltip>
         )}
 
         {/* Selector de granularidad + horizonte + Optuna — solo para model_signal */}
@@ -335,8 +439,10 @@ export function BacktestSetupForm({ onSubmit, isLoading }: Props) {
           </div>
         </div>
 
-        {/* Optuna info-box — read-only, informational only */}
-        {isOptunaModel && (
+        {/* Optuna info-box — read-only, informational only. Sin sesión no
+            aparece: los estudios son por-usuario y un anónimo no tiene
+            ninguno; es una página de demo, no la molestamos con un CTA. */}
+        {isOptunaModel && isAuthed && (
           <div
             className="rounded-md border px-3 py-2 text-xs space-y-1"
             style={{ borderColor: "var(--border)", background: "rgba(16,185,129,0.04)" }}
@@ -400,6 +506,7 @@ export function BacktestSetupForm({ onSubmit, isLoading }: Props) {
                 id="start_date"
                 type="date"
                 value={values.start_date}
+                min={MARKET_DATA_MIN_DATE}
                 onChange={(e) => patch("start_date", e.target.value)}
                 className="w-full min-w-0 px-3 py-2 rounded-md text-sm font-ui bg-[var(--bg-card)] border border-[var(--border)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)] transition-colors"
               />
@@ -412,6 +519,8 @@ export function BacktestSetupForm({ onSubmit, isLoading }: Props) {
                 id="end_date"
                 type="date"
                 value={values.end_date}
+                min={values.start_date || MARKET_DATA_MIN_DATE}
+                max={today}
                 onChange={(e) => patch("end_date", e.target.value)}
                 className="w-full min-w-0 px-3 py-2 rounded-md text-sm font-ui bg-[var(--bg-card)] border border-[var(--border)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)] transition-colors"
               />
@@ -498,34 +607,34 @@ export function BacktestSetupForm({ onSubmit, isLoading }: Props) {
 
               {/* Buy / Sell threshold */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <LupaTooltip explanation={tT("buyThreshold")}>
+                <LupaTooltip explanation={tT(selectedTaskType === "classification" ? "buyThresholdClf" : "buyThreshold")}>
                 <div className="space-y-1">
-                  <label htmlFor="buy_threshold" className="block text-xs font-ui text-[var(--text-muted)]">
-                    {t("buyThreshold")}
+                  <label htmlFor="buy_threshold" className="block min-h-8 text-xs font-ui text-[var(--text-muted)]">
+                    {t(selectedTaskType === "classification" ? "buyThresholdClf" : "buyThreshold")}
                   </label>
                   <input
                     id="buy_threshold"
                     type="number"
-                    step={0.001}
-                    min={-0.1}
-                    max={0.1}
+                    step={thresholdConfig.step}
+                    min={thresholdConfig.min}
+                    max={thresholdConfig.max}
                     value={values.buy_threshold}
                     onChange={(e) => patch("buy_threshold", Number(e.target.value))}
                     className="w-full px-2 py-1.5 rounded-md text-xs font-mono bg-[var(--bg-card)] border border-[var(--border)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)] transition-colors"
                   />
                 </div>
                 </LupaTooltip>
-                <LupaTooltip explanation={tT("sellThreshold")}>
+                <LupaTooltip explanation={tT(selectedTaskType === "classification" ? "sellThresholdClf" : "sellThreshold")}>
                 <div className="space-y-1">
-                  <label htmlFor="sell_threshold" className="block text-xs font-ui text-[var(--text-muted)]">
-                    {t("sellThreshold")}
+                  <label htmlFor="sell_threshold" className="block min-h-8 text-xs font-ui text-[var(--text-muted)]">
+                    {t(selectedTaskType === "classification" ? "sellThresholdClf" : "sellThreshold")}
                   </label>
                   <input
                     id="sell_threshold"
                     type="number"
-                    step={0.001}
-                    min={-0.1}
-                    max={0.1}
+                    step={thresholdConfig.step}
+                    min={thresholdConfig.min}
+                    max={thresholdConfig.max}
                     value={values.sell_threshold}
                     onChange={(e) => patch("sell_threshold", Number(e.target.value))}
                     className="w-full px-2 py-1.5 rounded-md text-xs font-mono bg-[var(--bg-card)] border border-[var(--border)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)] transition-colors"
@@ -591,17 +700,41 @@ export function BacktestSetupForm({ onSubmit, isLoading }: Props) {
         {/* Submit */}
         <button
           type="submit"
-          disabled={isLoading}
+          disabled={submitDisabled}
           className={clsx(
             "w-full py-2.5 rounded-md text-sm font-ui font-semibold transition-all duration-150",
-            isLoading
+            submitDisabled
               ? "bg-[var(--accent)] opacity-60 cursor-not-allowed text-[var(--bg-base)]"
               : "bg-[var(--accent)] hover:brightness-110 text-[var(--bg-base)] cursor-pointer"
           )}
         >
           {isLoading ? t("running") : t("run")}
         </button>
+
+        {/* Reset — visually secondary, separated from the primary submit action */}
+        <div className="pt-2 border-t border-[var(--border)]">
+          <button
+            type="button"
+            onClick={() => setShowResetConfirm(true)}
+            disabled={isLoading}
+            className="w-full mt-2 py-2 rounded-md text-xs font-ui font-medium text-[var(--text-muted)] border border-[var(--border)] bg-transparent hover:text-[var(--text-primary)] hover:border-[var(--accent)] transition-colors duration-150 disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {t("reset")}
+          </button>
+        </div>
       </form>
+
+      {showResetConfirm && (
+        <ConfirmDialog
+          titleId="backtest-reset-confirm-title"
+          title={t("resetConfirmTitle")}
+          message={t("resetConfirmMessage")}
+          cancelLabel={t("resetConfirmCancel")}
+          acceptLabel={t("resetConfirmAccept")}
+          onCancel={() => setShowResetConfirm(false)}
+          onConfirm={confirmReset}
+        />
+      )}
     </Card>
   );
 }

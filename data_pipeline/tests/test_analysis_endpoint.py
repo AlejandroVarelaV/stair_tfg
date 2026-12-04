@@ -23,6 +23,22 @@ def client():
     return TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def _authenticated_and_unmetered(auth_override):
+    """
+    POST /analysis/backtest-summary ahora exige Depends(get_verified_user) y
+    pasa por cuota diaria antes de ejecutar (item 5/6 del plan). Este módulo
+    prueba la CONSTRUCCIÓN del prompt y el manejo de la respuesta de Groq,
+    no la cuota (que tiene su propia suite dedicada,
+    test_backtest_quota_and_guards.py) — así que reutiliza `auth_override`
+    de conftest.py y parchea la reserva de cuota para que siempre tenga
+    hueco (sin esto, los 12 POSTs de este módulo agotarían
+    AI_ANALYSIS_DAILY_LIMIT=5 a partir del 6.º).
+    """
+    with patch("api.routers.analysis._reserve_quota", return_value=True):
+        yield auth_override
+
+
 # ─── Payload mínimo válido ────────────────────────────────────────────────────
 
 _BASE_PAYLOAD = {

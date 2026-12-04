@@ -5,7 +5,6 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        base:            "var(--bg-base)",
         card:            "var(--bg-card)",
         "card-hover":    "var(--bg-card-hover)",
         accent:          "var(--accent)",

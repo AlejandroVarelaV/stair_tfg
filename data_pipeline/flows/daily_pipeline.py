@@ -75,6 +75,22 @@ from sqlalchemy import create_engine
 file_logger = logging.getLogger("daily_pipeline.file")
 logger      = logging.getLogger(__name__)
 
+# Nº de días que se reprocesan en cada corrida además del día nuevo, aunque ya
+# tengan fila en BD (el UPSERT de storage.py los sobrescribe sin duplicar).
+# Existe por dos motivos que solo se manifiestan con lotes de un día (cron
+# diario desde 2026-06-29):
+#   (a) FRED publica VIXCLS / yield_spread_10y3m con 1-2 sesiones de retraso.
+#       Con fetch_start = last_date + 1 día, la ventana de un solo día cae en
+#       un valor aún no publicado, sale vacía, y como fetch_start ya avanzó
+#       nadie vuelve a pedir ese día — queda NaN para siempre.
+#   (b) target_direction = shift(-1) sobre log_return (features.py). La
+#       última fila de cada lote nace en NaN porque su t+1 no existe todavía;
+#       con lotes de un día, esa fila nunca se re-visita para rellenarla.
+# Reprocesar los últimos N días le da a ambos una segunda oportunidad: la fila
+# de ayer se vuelve a tocar hoy, cuando FRED ya publicó y ya existe la fila
+# t+1 para calcular su target_direction.
+INGEST_LOOKBACK_DAYS = 7
+
 
 # =============================================================================
 # Helpers
@@ -167,6 +183,7 @@ def daily_pipeline(
     # ── Variables de estado (mutables a lo largo del flow) ─────────────────
     active_tickers: List[str]              = []
     last_dates: Dict[str, Optional[date]]  = {}
+    last_dates_true: Dict[str, Optional[date]] = {}
     raw_data: Dict[str, pd.DataFrame]      = {}
     rolling_context: Dict[str, pd.DataFrame] = {}
     featured_data: Dict[str, pd.DataFrame] = {}
@@ -187,11 +204,23 @@ def daily_pipeline(
         active_tickers = ["SPY"]  # placeholder
 
         # ══ 2. Obtener last_dates por ticker ══════════════════════════════
-        last_dates = get_last_date_from_db(
+        last_dates_true = get_last_date_from_db(
             db_url=db_url,
             tickers=active_tickers,
             start_date_fallback=start_fallback,
         )
+
+        # Ventana de solapamiento (ver INGEST_LOOKBACK_DAYS arriba): todos los
+        # fetchers de este flow (precios, FRED, VIX, noticias) reciben este
+        # last_dates recortado hacia atrás, no last_dates_true. Así se
+        # benefician todos desde un único punto sin tocar cada fetcher.
+        # last_dates_true se conserva solo para el log de auditoría del
+        # Paso 10 (pipeline_runs), que debe reflejar el estado real de la BD
+        # antes de esta corrida, no la ventana ampliada de reprocesado.
+        last_dates: Dict[str, Optional[date]] = {
+            ticker: (d - timedelta(days=INGEST_LOOKBACK_DAYS)) if d is not None else None
+            for ticker, d in last_dates_true.items()
+        }
 
         # ══ 3. Fetch de precios ═══════════════════════════════════════════
         rolling_context = fetch_rolling_context(
@@ -225,16 +254,23 @@ def daily_pipeline(
             )
 
         # ══ 4. Fetch de datos macroeconómicos ════════════════════════════
-        # No es crítico: si FRED no responde el pipeline continúa sin macro.
-        # yield_spread_10y3m quedará NULL hasta que Paso 6 se conecte.
+        # No es crítico: si FRED no responde el pipeline continúa sin macro
+        # (yield_spread_10y3m se calcula más abajo, en Paso 7.8.5).
         macro_data: pd.DataFrame = pd.DataFrame()
         try:
+            # El default de .get() solo se alcanza si settings.yaml no
+            # define data_sources.fred.series — no debería ocurrir en un
+            # despliegue normal, pero si el YAML cambia sin querer este
+            # fallback debe seguir pidiendo las MISMAS series diarias que
+            # el YAML (DGS10/DGS3MO), nunca TB3MS (mensual — ver comentario
+            # en settings.yaml sobre por qué una serie mensual deja
+            # rate_3m en NULL con la ventana de fetch de 2-3 días del cron).
             fred_series = (
                 config.get("data_sources", {})
                       .get("fred", {})
                       .get("series", [
                           {"id": "DGS10",  "name": "rate_10y"},  # daily 10Y CMT
-                          {"id": "DGS3MO","name": "rate_3m"},   # daily 3M CMT (matches historical base)
+                          {"id": "DGS3MO", "name": "rate_3m"},   # daily 3M CMT (matches historical base)
                       ])
             )
             macro_data = fetch_macro_data(
@@ -242,10 +278,25 @@ def daily_pipeline(
                 fred_series=fred_series,
                 start_date_fallback=start_fallback,
             )
-            prefect_logger.info(
-                "Paso 4: fetch_macro_data OK | rows=%d",
-                len(macro_data),
-            )
+            # [N4] "OK" ya no es automático: si alguna serie volvió con 0
+            # observaciones no-nulas (fetch_macro_data ya lo marcó como
+            # WARNING internamente), Paso 4 no puede declararse OK sin más
+            # — eso es exactamente el patrón que dejó yield_spread_10y3m
+            # NULL en producción semanas sin que nadie lo viera en Telegram.
+            empty_series = [
+                col for col in macro_data.columns if macro_data[col].notna().sum() == 0
+            ] if not macro_data.empty else []
+            if empty_series:
+                prefect_logger.warning(
+                    "Paso 4: fetch_macro_data DEGRADADO | rows=%d | "
+                    "series sin ninguna observación: %s",
+                    len(macro_data), empty_series,
+                )
+            else:
+                prefect_logger.info(
+                    "Paso 4: fetch_macro_data OK | rows=%d",
+                    len(macro_data),
+                )
         except Exception as exc:
             prefect_logger.warning(
                 "Paso 4: fetch_macro_data failed (%s). "
@@ -401,6 +452,7 @@ def daily_pipeline(
                 featured_data=featured_data,
                 vix_data=vix_data,
                 news_data=news_data,
+                db_url=db_url,
             )
             prefect_logger.info("Paso 7.6: merge_sentiment OK")
 
@@ -431,7 +483,7 @@ def daily_pipeline(
             )
 
         # ══ 7.8.5 Yield spread (PIT-04 fix — sustituye Paso 6 stub) ═════
-        # Formula: rate_10y − rate_3m (GS10 − TB3MS), forward-filled a diario.
+        # Formula: rate_10y − rate_3m (DGS10 − DGS3MO), forward-filled a diario.
         # No-op si macro_data está vacío (FRED no disponible en este run).
         try:
             featured_data = compute_yield_spread(
@@ -520,7 +572,7 @@ def daily_pipeline(
                 db_url=db_url,
                 ticker=t,
                 records_upserted=len(featured_data.get(t, pd.DataFrame())),
-                last_date_before=last_dates.get(t),
+                last_date_before=last_dates_true.get(t),
             )
         prefect_logger.info("Paso 10: log_pipeline_run OK")
 

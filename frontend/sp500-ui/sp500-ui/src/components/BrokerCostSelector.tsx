@@ -5,7 +5,13 @@ import { useTranslations } from "next-intl";
 import type { BrokerPreset, BrokerPresetsResponse } from "@/lib/api/types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
-const MIN_SLIPPAGE = 0.5;
+// Mismos límites que BacktestRequest.commission_bps / slippage_bps en el
+// backend (api/schemas.py). El formulario los revalida en handleSubmit porque
+// usa noValidate.
+export const MIN_SLIPPAGE = 0.5;
+export const MAX_SLIPPAGE = 50;
+export const MIN_COMMISSION = 0;
+export const MAX_COMMISSION = 100;
 
 export interface CostParams {
   commissionBps: number;
@@ -19,11 +25,8 @@ interface BrokerCostSelectorProps {
   disabled?: boolean;
 }
 
-const TOOLTIP_COMMISSION = `Comisión cobrada por el broker por cada operación (compra o venta), expresada en basis points (1 bp = 0.01%). Para presets verificados, el valor proviene de la página oficial del broker.`;
-const TOOLTIP_SLIPPAGE   = `Slippage: diferencial entre el precio teórico (cierre) y el precio real de ejecución. No puede ser 0: incluso los market-makers tienen spread bid/ask. Para SPY en horario regular, 1-2 bps es típico. Mínimo permitido: 0.5 bps.`;
-const TOOLTIP_TOTAL      = `Total all-in (commission + slippage). Referencia: Trade Republic ~3.5 bps, IBKR ~6 bps, ING ~12 bps, sistema (default) 7 bps. Fuente: López de Prado (2018) cap. 11; Frazzini-Israel-Moskowitz (2015).`;
-
 function Tooltip({ text }: { text: string }) {
+  const t = useTranslations("simulacion.broker");
   const [show, setShow] = useState(false);
   return (
     <span className="relative inline-block ml-1">
@@ -32,7 +35,7 @@ function Tooltip({ text }: { text: string }) {
         className="text-[var(--text-muted)] hover:text-[var(--accent)] text-xs font-mono leading-none"
         onMouseEnter={() => setShow(true)}
         onMouseLeave={() => setShow(false)}
-        aria-label="Información"
+        aria-label={t("infoAriaLabel")}
       >
         (i)
       </button>
@@ -45,7 +48,10 @@ function Tooltip({ text }: { text: string }) {
   );
 }
 
+// label, notes, url_note y verified_on llegan del API en un solo idioma y se
+// muestran tal cual; solo se traduce el texto fijo del componente.
 function BrokerTooltip({ preset }: { preset: BrokerPreset }) {
+  const t = useTranslations("simulacion.broker");
   const [show, setShow] = useState(false);
   return (
     <span className="relative inline-block ml-1">
@@ -54,7 +60,7 @@ function BrokerTooltip({ preset }: { preset: BrokerPreset }) {
         className="text-[var(--text-muted)] hover:text-[var(--accent)] text-xs"
         onMouseEnter={() => setShow(true)}
         onMouseLeave={() => setShow(false)}
-        aria-label="Detalles del broker"
+        aria-label={t("brokerDetailsAriaLabel")}
       >
         ⓘ
       </button>
@@ -63,7 +69,7 @@ function BrokerTooltip({ preset }: { preset: BrokerPreset }) {
           <p className="font-semibold mb-1">{preset.label}</p>
           <p className="mb-1">{preset.notes}</p>
           <p className="text-[var(--text-muted)]">
-            Verificado: {preset.verified_on}
+            {t("verifiedOn", { date: preset.verified_on })}
           </p>
           {preset.url_note && (
             <p className="text-[var(--text-muted)] mt-1 italic">{preset.url_note}</p>
@@ -74,7 +80,7 @@ function BrokerTooltip({ preset }: { preset: BrokerPreset }) {
             rel="noopener noreferrer"
             className="mt-1 inline-block text-[var(--accent)] underline"
           >
-            Ver comisiones oficiales →
+            {t("officialFeesLink")}
           </a>
         </div>
       )}
@@ -119,7 +125,6 @@ export function BrokerCostSelector({
 
   const notifyChange = useCallback(
     (commission: number, slippage: number, preset: string | null) => {
-      if (slippage < MIN_SLIPPAGE) return; // block invalid
       onChange({
         commissionBps: commission,
         slippageBps:   slippage,
@@ -148,7 +153,7 @@ export function BrokerCostSelector({
 
   const handleCommissionChange = (val: string) => {
     const n = parseFloat(val);
-    if (!isNaN(n) && n >= 0) {
+    if (!isNaN(n) && n >= MIN_COMMISSION) {
       setCommissionBps(n);
       setSelectedPreset("__custom__");
       notifyChange(n, slippageBps, null);
@@ -161,11 +166,14 @@ export function BrokerCostSelector({
       setSlippageBps(n);
       setSelectedPreset("__custom__");
       if (n < MIN_SLIPPAGE) {
-        setSlippageError(`Mínimo: ${MIN_SLIPPAGE} bps. El slippage no puede ser 0 (el spread bid/ask siempre existe).`);
+        setSlippageError(t("slippageMinError", { min: MIN_SLIPPAGE }));
       } else {
         setSlippageError("");
-        notifyChange(commissionBps, n, null);
       }
+      // Se notifica también el valor inválido: si no, el formulario se queda
+      // con el último válido y envía un slippage distinto del que se ve. El
+      // formulario (noValidate) lo rechaza en su handleSubmit.
+      notifyChange(commissionBps, n, null);
     }
   };
 
@@ -177,18 +185,18 @@ export function BrokerCostSelector({
   return (
     <div className="rounded-md border border-[var(--border)] bg-[var(--bg-card)] p-4 space-y-3">
       <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-        Costes de transacción
+        {t("title")}
       </h3>
 
       {/* Broker selector */}
       <div className="flex flex-col gap-1">
-        <label className="text-xs text-[var(--text-secondary)]">Broker</label>
+        <label className="text-xs text-[var(--text-secondary)]">{t("brokerLabel")}</label>
         <div className="flex items-center gap-2">
           <select
             disabled={disabled}
             value={selectedPreset}
             onChange={(e) => handlePresetChange(e.target.value)}
-            className="text-sm rounded border border-[var(--border)] bg-[var(--bg)] text-[var(--text-primary)] px-2 py-1 focus:outline-none focus:ring-1 focus:ring-[var(--accent)] disabled:opacity-50"
+            className="text-sm rounded border border-[var(--border)] bg-[var(--bg-card)] text-[var(--text-primary)] px-2 py-1 focus:outline-none focus:ring-1 focus:ring-[var(--accent)] disabled:opacity-50"
           >
             <option value="__default__">{t("defaultPreset")}</option>
             {presetsData &&
@@ -197,7 +205,7 @@ export function BrokerCostSelector({
                   {p.label}
                 </option>
               ))}
-            <option value="__custom__">Custom</option>
+            <option value="__custom__">{t("customPreset")}</option>
           </select>
           {getPresetForDisplay(selectedPreset) && (
             <BrokerTooltip preset={getPresetForDisplay(selectedPreset)!} />
@@ -208,14 +216,14 @@ export function BrokerCostSelector({
       {/* Commission input */}
       <div className="flex items-center gap-2">
         <label className="text-xs text-[var(--text-secondary)] w-36 shrink-0">
-          Comisión (bps)
-          <Tooltip text={TOOLTIP_COMMISSION} />
+          {t("commissionLabel")}
+          <Tooltip text={t("tooltipCommission")} />
         </label>
         <input
           type="number"
           disabled={disabled}
-          min={0}
-          max={100}
+          min={MIN_COMMISSION}
+          max={MAX_COMMISSION}
           step={0.5}
           value={commissionBps}
           onChange={(e) => handleCommissionChange(e.target.value)}
@@ -227,14 +235,14 @@ export function BrokerCostSelector({
       <div className="flex flex-col gap-1">
         <div className="flex items-center gap-2">
           <label className="text-xs text-[var(--text-secondary)] w-36 shrink-0">
-            Slippage (bps)
-            <Tooltip text={TOOLTIP_SLIPPAGE} />
+            {t("slippageLabel")}
+            <Tooltip text={t("tooltipSlippage", { min: MIN_SLIPPAGE })} />
           </label>
           <input
             type="number"
             disabled={disabled}
             min={MIN_SLIPPAGE}
-            max={50}
+            max={MAX_SLIPPAGE}
             step={0.5}
             value={slippageBps}
             onChange={(e) => handleSlippageChange(e.target.value)}
@@ -251,8 +259,8 @@ export function BrokerCostSelector({
       {/* Total all-in */}
       <div className="flex items-center justify-between pt-1 border-t border-[var(--border)]">
         <span className="text-xs text-[var(--text-secondary)]">
-          Total all-in
-          <Tooltip text={TOOLTIP_TOTAL} />
+          {t("totalLabel")}
+          <Tooltip text={t("tooltipTotal")} />
         </span>
         <span className="text-sm font-mono font-semibold text-[var(--accent)]">
           {totalBps.toFixed(2)} bps ({(totalBps / 100).toFixed(3)}%)
@@ -276,13 +284,16 @@ export function CostsBreakdownBadge({
   totalEur: number;
   asPct: number;
 }) {
+  const t = useTranslations("simulacion.broker");
   return (
     <div className="text-xs text-[var(--text-muted)] space-y-0.5">
       <p>
-        <span className="font-semibold">Costes totales:</span>{" "}
-        {totalEur.toFixed(2)} € ({asPct.toFixed(3)}% del capital)
+        <span className="font-semibold">{t("badgeTotalLabel")}</span>{" "}
+        {t("badgeTotalValue", { total: totalEur.toFixed(2), pct: asPct.toFixed(3) })}
       </p>
-      <p>Comisión: {commissionEur.toFixed(2)} € · Slippage: {slippageEur.toFixed(2)} €</p>
+      <p>
+        {t("badgeBreakdown", { commission: commissionEur.toFixed(2), slippage: slippageEur.toFixed(2) })}
+      </p>
     </div>
   );
 }

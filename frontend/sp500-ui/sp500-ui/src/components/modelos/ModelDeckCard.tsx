@@ -239,6 +239,21 @@ export function ModelDeckCard({ name, meta, perf, isGlobalBest, bAndHSharpes }: 
       <p className="text-[10px] uppercase tracking-widest" style={{ color: INK_MUTED }}>
         {t("sharpeOosLabel")}
       </p>
+      {/* Señal permanente de "pulsable" — visible también en táctil, sin hover. */}
+      <span
+        aria-hidden="true"
+        className={
+          "mt-2 inline-flex items-center gap-1 rounded-full border px-3 py-1 " +
+          "text-[11px] font-display font-semibold uppercase tracking-wider " +
+          "border-[#1a1a1a] text-[#1a1a1a] transition-colors duration-200 " +
+          "group-hover:bg-[#1a1a1a] group-hover:text-[#f5f1e8]"
+        }
+      >
+        {t("viewDetailCta")}
+        <span className="transition-transform duration-200 group-hover:translate-x-0.5 motion-reduce:transform-none">
+          →
+        </span>
+      </span>
     </div>
   );
 

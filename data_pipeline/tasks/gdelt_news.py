@@ -388,14 +388,32 @@ def fetch_gdelt_news(
             market_ticker, estimated_bytes / 1e9, effective_start, effective_end,
         )
 
-        if estimated_bytes > max_bytes_billed:
-            logger.warning(
-                "[GDELT][%s] Dry-run excede límite de coste: %.2f GB > %.2f GB. "
-                "Devolviendo DataFrame vacío.",
-                market_ticker, estimated_bytes / 1e9, max_bytes_billed / 1e9,
-            )
-            return pd.DataFrame()
+    except Exception as exc:
+        logger.warning(
+            "[GDELT][%s] Fallo best-effort (credenciales o red durante el dry-run): %s. "
+            "Devolviendo DataFrame vacío.",
+            market_ticker, exc,
+        )
+        return pd.DataFrame()
 
+    # Este guardarrail protege gasto real en BigQuery (ya hubo dos meses de
+    # sobrecoste por una query sin partition filter). A diferencia de los
+    # fallos de credenciales/red de arriba, un coste excesivo NO es
+    # best-effort: se lanza para que quede constancia explícita de que
+    # GDELT se saltó esta ejecución por presupuesto, en vez de devolver un
+    # DataFrame vacío indistinguible de "no hay artículos". El llamante en
+    # el flow (daily_pipeline.py) captura esta excepción y la trata como
+    # fallo aislado de la tarea — no tumba el pipeline diario.
+    if estimated_bytes > max_bytes_billed:
+        msg = (
+            f"[GDELT][{market_ticker}] Dry-run excede límite de coste, "
+            f"superando el umbral configurado: "
+            f"{estimated_bytes / 1e9:.2f} GB > {max_bytes_billed / 1e9:.2f} GB."
+        )
+        logger.warning(msg)
+        raise GdeltCostExceededError(msg)
+
+    try:
         # Ejecutar query real
         job_config = bigquery.QueryJobConfig(
             query_parameters=bq_params,
@@ -405,7 +423,7 @@ def fetch_gdelt_news(
 
     except Exception as exc:
         logger.warning(
-            "[GDELT][%s] Fallo best-effort (credenciales, coste o red): %s. "
+            "[GDELT][%s] Fallo best-effort (red o límite de BigQuery durante la query real): %s. "
             "Devolviendo DataFrame vacío.",
             market_ticker, exc,
         )

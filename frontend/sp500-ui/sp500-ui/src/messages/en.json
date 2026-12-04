@@ -1,9 +1,56 @@
 {
+  "meta": {
+    "home": {
+      "title": "StAIr — S&P 500 financial analysis platform",
+      "description": "Predictions, backtesting and machine learning model analysis for the S&P 500 index."
+    },
+    "datos": {
+      "title": "Market data",
+      "description": "Explore prices, technical features, statistical tests and market sentiment for the S&P 500 and other indices."
+    },
+    "modelos": {
+      "title": "Machine Learning models",
+      "description": "Compare the out-of-sample performance of regression and classification models trained to predict the S&P 500."
+    },
+    "predecir": {
+      "title": "Predict",
+      "description": "Design your prediction pipeline: choose the data, configure the model and get predictions for the S&P 500."
+    },
+    "simulacion": {
+      "title": "Strategy simulation",
+      "description": "Backtest investment strategies on the S&P 500 with Spanish tax calculations included."
+    },
+    "datosSpy": {
+      "title": "SPY — S&P 500",
+      "description": "Detailed analysis of prices, features and statistical tests for the SPY ETF, which tracks the S&P 500 index."
+    },
+    "avisoLegal": {
+      "title": "Legal notice",
+      "description": "Legal information and terms of use of the StAIr platform."
+    },
+    "privacidad": {
+      "title": "Privacy policy",
+      "description": "How StAIr collects, uses and protects your personal data."
+    },
+    "terminos": {
+      "title": "Terms of use",
+      "description": "Terms and conditions of use of the StAIr service."
+    },
+    "blog": {
+      "title": "Blog",
+      "description": "Technical articles on the design, validation and results of the StAIr project."
+    },
+    "about": {
+      "title": "Alejandro Varela",
+      "description": "Alejandro Varela built STAIR, the S&P 500 forecasting platform, and keeps it running in production."
+    }
+  },
   "modelos": {
     "indexTitle": "Models",
     "indexSubtitle": "Each family is a playing card. Click to see its performance by horizon and hyperparameters.",
     "backToModels": "Back to models",
     "openDetail": "Open {name} detail",
+    "viewDetailCta": "View details",
     "modelLabel": "Model",
     "globalBestLabel": "Global best model",
     "dirAccLabel": "Directional accuracy",
@@ -179,6 +226,7 @@
     "optuna": {
       "sectionTitle": "Optuna Optimization",
       "sectionSubtitle": "Model: {model} · {gran} · h={h} · Objective: OOS Sharpe",
+      "loginRequired": "Log in to view and launch your own optimization study.",
       "studyState": "Existing study",
       "accumulated": "Accumulated trials",
       "bestSharpe": "Best Sharpe",
@@ -216,6 +264,10 @@
       "es": "Spanish",
       "en": "English",
       "gl": "Galician"
+    },
+    "rateLimit": {
+      "dailyQuotaMsg": "You've reached today's usage limit. Try again in {hours} h.",
+      "busyMsg": "The server is busy. Please try again in a few seconds."
     }
   },
   "nav": {
@@ -223,6 +275,7 @@
     "modelos": "Models",
     "predecir": "Predict",
     "simulacion": "Simulation",
+    "about": "About",
     "openMenu": "Open navigation menu",
     "closeMenu": "Close navigation menu"
   },
@@ -246,7 +299,8 @@
       "iwm": "Russell 2000",
       "ewp": "IBEX 35",
       "currentMarket": "Market",
-      "openDetail": "Open {name} analysis"
+      "openDetail": "Open {name} analysis",
+      "viewDetailCta": "View analysis"
     },
     "overview": {
       "title": "Overview",
@@ -537,15 +591,16 @@
     "predecir": {
       "ticker": "Financial asset to predict. Currently, only S&P 500 (SPY) is available.",
       "granularity": "Time resolution of the data. Daily is the most common; weekly and monthly reduce noise but also precision.",
-      "horizon": "How many periods ahead the model predicts. h=1 = tomorrow; h=21 ≈ one trading month; h=63 ≈ one quarter.",
       "family": "Model type. Each family has distinct strengths — open the 'Models' screen for more detail.",
       "nSplits": "Number of splits for temporal cross-validation. More splits = more robust evaluation but longer training.",
+      "modelDegenerate": "This model is degenerate (it predicts a nearly constant value); its prediction is not reliable.",
+      "modelLowSignal": "This model has a weak signal: it predicts with very little variation or confidence. It can be used, but its results should be interpreted with caution.",
       "results": {
-        "dirAcc": "Percentage of times the freshly trained model correctly predicts the direction of the move on the test set.",
-        "mae": "Out-of-sample mean absolute error. Lower is better.",
-        "rmse": "Root mean square error. Penalizes large errors more than MAE.",
-        "r2": "Coefficient of determination. R² ≤ 0 means the model is worse than predicting the mean.",
-        "lowReliability": "With more than 63 forward steps, error accumulates multiplicatively. Each prediction uses the previous prediction as input, amplifying deviations."
+        "dirAcc": "Share of out-of-sample (test) predictions where the model gets the direction of the index right (up or down). 50 % is not the fair benchmark: the S&P 500 goes up more often than it goes down.",
+        "mae": "Out-of-sample mean absolute error. It is measured in cumulative log-return over h periods (0.01 ≈ 1 %), so it is only comparable between models with the same horizon: a longer h means a larger cumulative return and a larger error, even if the model is no worse. Lower is better.",
+        "rmse": "Out-of-sample root mean square error; penalises large errors more than MAE. Same unit as MAE (cumulative log-return over h periods): do not compare RMSE across horizons. It sets the width of the uncertainty band in the chart.",
+        "r2": "Out-of-sample coefficient of determination. A negative R² means the model predicts worse than simply using the historical mean return as the forecast. It is not a calculation error: stock returns are mostly noise, and a negative R² is the norm here. Judge the model by its OOS Sharpe.",
+        "sharpe": "Out-of-sample Sharpe: mean return per unit of volatility of a strategy that follows the model's signals on the walk-forward windows it never saw in training, annualised and without costs or taxes. It is the main metric for comparing models. Above 0.5 indicates consistent economic value. \"—\" if not available for this model."
       }
     },
     "modelos": {
@@ -624,7 +679,65 @@
       "pending": "The daily briefing will be available soon."
     }
   },
+  "home": {
+    "about": {
+      "block1": {
+        "heading": "What STAIR is",
+        "paragraph1": "STAIR is a directional prediction platform for the S&P 500 via the SPY ETF. A daily pipeline ingests <datos>market data, technical indicators and macroeconomic variables</datos> to feed <modelos>72 models in production</modelos>: nine algorithms across eight combinations of cadence (daily, weekly, monthly) and prediction horizon. All of them retrain automatically every month.",
+        "paragraph2": "Each <predecir>prediction</predecir> can be checked against a backtesting engine that discounts real transaction costs, and against an <simulacion>investment simulator</simulacion> that reconstructs what would have happened with real money on the table: three investment strategies, entry and exit dates configurable from the year 2000, up to five periods with different contributions, initial capital, position sizing, transaction costs, short positions and your specific tax situation (IRPF, pyme or régimen general — Spain's personal income tax, reduced-rate small-business, and general corporate tax regimes, respectively). The results of each simulation can be explained in natural language by an AI assistant."
+      },
+      "block2": {
+        "heading": "The honest result",
+        "paragraph1": "And the result is that it doesn't work. Under nested walk-forward validation with temporal isolation, none of the 72 models robustly beat the baseline: simply predicting the historical mean outperforms almost everything else once transaction costs are discounted. This is the result one should expect under the weak-form market efficiency hypothesis applied to an ETF as liquid as SPY, and it is consistent with the literature warning that most positive backtests in financial machine learning are artifacts of overfitting.",
+        "paragraph2": "STAIR publishes that result instead of hiding it. The goal was never to demonstrate abnormal returns: it was to build and document the infrastructure capable of measuring that honestly."
+      },
+      "block3": {
+        "heading": "Context and contact",
+        "paragraph1": "STAIR has run in production unattended since late June 2026: a daily pipeline, automatic monthly retraining and a public API. It is built and maintained by a single person. It started as a final degree project in Data Science and Engineering at the Universidade da Coruña.",
+        "contact": "Questions, comments, or found something that doesn't add up? Write to me at <email>avarela@stair-tfg.me</email>."
+      },
+      "block4": {
+        "heading": "Technical blog",
+        "paragraph": "The blog publishes technical articles on the project's design and validation: architecture decisions, experiment results, and what didn't work.",
+        "linkText": "Read the articles"
+      },
+      "block5": {
+        "heading": "Who built STAIR",
+        "paragraph": "STAIR was built by Alejandro Varela, working alone. The author's page covers the project's technical decisions and results.",
+        "linkText": "About the author"
+      }
+    },
+    "tour": {
+      "heading": "Walk through STAIR from start to finish",
+      "intro": "Four sections, in the order a prediction is built: from the data that goes in to the money that would have been made or lost.",
+      "datos": {
+        "title": "Data",
+        "description": "SPY prices, the technical and macroeconomic features that feed the models, their statistical tests and news sentiment."
+      },
+      "modelos": {
+        "title": "Models",
+        "description": "All 72 models with their out-of-sample performance, compared against buy and hold."
+      },
+      "predecir": {
+        "title": "Predict",
+        "description": "Build your own pipeline: choose the data, configure a model and get its prediction for the S&P 500."
+      },
+      "simulacion": {
+        "title": "Simulation",
+        "description": "Put money on the table: rebuild an investment from 2000 onwards with transaction costs and Spanish taxes, and check whether a model's signal beats buy and hold."
+      },
+      "finaleEyebrow": "The end of the story",
+      "finaleCta": "Simulate an investment"
+    }
+  },
+  "blog": {
+    "title": "Blog",
+    "subtitle": "Technical articles on the project's design, validation and results.",
+    "empty": "There are no published articles in this language yet.",
+    "backToList": "← Back to blog"
+  },
   "landing": {
+    "heroHeading": "S&P 500 prediction and analysis powered by machine learning",
     "tagline": "The reward of taking the next step to the summit lies in…",
     "tutorialBtn": "Tutorial",
     "directBtn": "Skip ahead",
@@ -636,6 +749,10 @@
   "predecir": {
     "title": "Predict",
     "subtitle": "Design your pipeline: choose the data, configure the model, and train. The system will show you the forward predictions.",
+    "resetConfirmTitle": "Reset the prediction?",
+    "resetConfirmMessage": "This will clear your current configuration and result.",
+    "resetConfirmCancel": "Cancel",
+    "resetConfirmAccept": "Confirm",
     "pipeline": {
       "ariaLabel": "Prediction pipeline"
     },
@@ -649,19 +766,16 @@
           "daily": "Daily",
           "weekly": "Weekly",
           "monthly": "Monthly"
-        },
-        "horizon": "Horizon",
-        "horizonOpts": {
-          "h1": "1d",
-          "h5": "5d",
-          "h21": "21d",
-          "h63": "63d"
         }
       },
       "model": {
         "title": "Model",
         "subtitle": "Family and configuration",
         "family": "Family",
+        "regression": "Regression",
+        "classification": "Classification",
+        "lowSignalTag": "weak signal",
+        "classifierComingSoon": "classification — coming soon",
         "nSplits": "CV splits",
         "expertMode": "Expert mode · hyperparameters",
         "hyperparams": "Hyperparameters",
@@ -683,7 +797,18 @@
         "subtitlePredict": "Result with deployed model",
         "startPredict": "Predict",
         "toggleLabel": "New training",
-        "dirtyHint": "Hyperparameters modified — reset to return to predict mode"
+        "dirtyHint": "Hyperparameters modified — reset to return to predict mode",
+        "reset": "Reset"
+      }
+    },
+    "horizonSelector": {
+      "label": "Model horizon",
+      "tooltipAria": "What the model horizon means",
+      "tooltip": "The horizon each model was trained to predict. There is a separate model per horizon: the h=5 model learned to estimate the cumulative return over the next 5 periods of the selected granularity (days, weeks or months). Changing the horizon switches models; it does not change how many steps are drawn. A single point is always shown at the end of that horizon.",
+      "option": {
+        "daily": "{n}d",
+        "weekly": "{n}w",
+        "monthly": "{n}mo"
       }
     },
     "progress": {
@@ -694,22 +819,22 @@
       "errorTitle": "Training error",
       "errorDescription": "Could not complete training. Check the backend or try again.",
       "unavailableTitle": "Training unavailable",
-      "unavailableMsg": "Training new models is not available yet in the public version. We are working on it. In the meantime, you can predict with the already trained models."
+      "unavailableMsg": "Training new models is not available yet in the public version. We are working on it. In the meantime, you can predict with the already trained models.",
+      "cancel": "Cancel",
+      "cancelling": "Cancelling…",
+      "cancelledTitle": "Retraining cancelled",
+      "cancelledMsg": "You cancelled this retraining run. You can start a new one whenever you want."
     },
     "results": {
       "title": "Results",
       "saveForSimulation": "Save for simulation",
       "dirAcc": "Directional accuracy",
-      "forwardLabel": "Forward horizon: {n} days",
-      "forwardSliderAria": "Forward prediction days",
-      "lowReliabilityWarning": "From 63 days forward: statistical reliability drops quickly. Use as exploration, not as investment guidance.",
       "horizonLabels": {
         "h1": "Daily",
         "h5": "Weekly",
         "h21": "Monthly",
         "other": "{n} days"
-      },
-      "forwardLimitedNote": "With h=21, only 1 forward step is shown. Iterated forecasting with frozen features is not statistically valid beyond the first step."
+      }
     },
     "chart": {
       "title": "Historical vs forecast",
@@ -717,7 +842,15 @@
       "forecast": "Forecast",
       "errorTitle": "Error loading chart",
       "errorDescription": "Could not combine historical data with the prediction.",
-      "horizonNote": "Each point represents ~{h} trading days"
+      "band1": "±1 RMSE",
+      "band2": "±2 RMSE",
+      "pointNote": {
+        "daily": "A single point: predicted cumulative return {h} trading days after the last close ({from} → {to}).",
+        "weekly": "A single point: predicted cumulative return {h} weeks after the last close ({from} → {to}).",
+        "monthly": "A single point: predicted cumulative return {h} months after the last close ({from} → {to})."
+      },
+      "bandNote": "Bands: the model's out-of-sample ±1 and ±2 RMSE, applied to the log return and converted to price. The shading opens from the last known close; only its right edge is model output.",
+      "noBand": "No out-of-sample RMSE is available for this model, so the point is shown without an uncertainty band."
     },
     "save": {
       "title": "Save model",
@@ -732,10 +865,9 @@
       "title": "Prediction · deployed model",
       "trainedAt": "Trained on {date}",
       "dirAcc": "Directional accuracy",
-      "forwardLabel": "Forward horizon: {n} days",
-      "forwardSliderAria": "Forward prediction days",
-      "lowReliabilityWarning": "From 63 days forward: statistical reliability drops quickly. Use as exploration, not as investment guidance.",
-      "forwardLimitedNote": "With h=21, only 1 forward step is shown. Iterated forecasting with frozen features is not statistically valid beyond the first step."
+      "degenerateWarning": "This model is flagged as degenerate: out of sample its predictions are practically constant and carry no information. Do not read the point on the chart as a forecast.",
+      "lowSignalWarning": "This model is flagged as low signal: its out-of-sample performance is not clearly distinguishable from chance. Treat the prediction with great caution.",
+      "sharpeOos": "OOS Sharpe"
     }
   },
   "simulacion": {
@@ -756,23 +888,54 @@
       "transactionCost": "Transaction cost",
       "buyThreshold": "Buy threshold",
       "sellThreshold": "Sell threshold",
+      "buyThresholdClf": "Buy probability threshold",
+      "sellThresholdClf": "Sell probability threshold",
       "sizingMethod": "Sizing",
       "allowShort": "Allow short positions",
       "granularityLabel": "Granularity",
       "horizonLabel": "Horizon",
       "run": "Run simulation",
       "running": "Running…",
+      "reset": "Reset",
+      "resetConfirmTitle": "Reset the simulation?",
+      "resetConfirmMessage": "This will delete your current simulation.",
+      "resetConfirmCancel": "Cancel",
+      "resetConfirmAccept": "Confirm",
       "errorCapital": "Initial capital must be greater than 0.",
       "errorDates": "Please select a start and end date.",
       "errorDateOrder": "Start date must be before end date.",
+      "errorStartBeforeData": "There is no data before {date}: choose a start date on or after it.",
+      "errorEndAfterToday": "End date cannot be later than today.",
+      "errorThresholdRange": "Buy and sell thresholds must be between {min} and {max}.",
+      "errorCommissionRange": "Commission must be between {min} and {max} bps.",
+      "errorSlippageRange": "Slippage must be between {min} and {max} bps.",
+      "errorContributionCount": "The contribution number a tranche starts at must be a whole number of 1 or more.",
       "errorModel": "Please select a model for the signal strategy.",
       "modelRegression": "Regression",
       "modelClassification": "Classification",
+      "modelLowSignalTag": "weak signal",
       "withdrawalWarning": "You have included withdrawals. Each withdrawal triggers forced FIFO share sales and may generate an additional taxable event reflected in the tax summary.",
       "strategyModelSignal": "Model signal"
     },
     "broker": {
-      "defaultPreset": "System (conservative)"
+      "defaultPreset": "System (conservative)",
+      "title": "Transaction costs",
+      "brokerLabel": "Broker",
+      "customPreset": "Custom",
+      "commissionLabel": "Commission (bps)",
+      "slippageLabel": "Slippage (bps)",
+      "totalLabel": "All-in total",
+      "tooltipCommission": "Commission charged by the broker on each trade (buy or sell), expressed in basis points (1 bp = 0.01%). For verified presets, the value comes from the broker's official website.",
+      "tooltipSlippage": "Slippage: difference between the theoretical price (close) and the actual execution price. It cannot be 0: even market makers face a bid/ask spread. For SPY during regular hours, 1-2 bps is typical. Minimum allowed: {min} bps.",
+      "tooltipTotal": "All-in total (commission + slippage). Reference: Trade Republic ~3.5 bps, IBKR ~6 bps, ING ~12 bps, system (default) 7 bps. Source: López de Prado (2018) ch. 11; Frazzini-Israel-Moskowitz (2015).",
+      "infoAriaLabel": "Information",
+      "brokerDetailsAriaLabel": "Broker details",
+      "verifiedOn": "Verified: {date}",
+      "officialFeesLink": "View official fees →",
+      "slippageMinError": "Minimum: {min} bps. Slippage cannot be 0 (there is always a bid/ask spread).",
+      "badgeTotalLabel": "Total costs:",
+      "badgeTotalValue": "{total} € ({pct}% of capital)",
+      "badgeBreakdown": "Commission: {commission} € · Slippage: {slippage} €"
     },
     "chart": {
       "title": "Portfolio evolution",
@@ -784,14 +947,14 @@
       "title": "Performance metrics",
       "totalReturn": "Total return",
       "annualizedReturn": "Annualised return",
-      "sharpe": "Sharpe Ratio",
+      "sharpe": "Backtest Sharpe",
       "maxDrawdown": "Max. Drawdown",
       "alpha": "Alpha vs benchmark",
       "nTrades": "No. of trades",
       "beatsBenchmark": "Beats benchmark",
       "losesBenchmark": "Below benchmark",
       "matchesBenchmark": "Matches benchmark",
-      "sharpeTooltip": "Sharpe Ratio (Sharpe, 1966): excess return per unit of risk (standard deviation). A value > 1 is generally considered good; > 2 is excellent.",
+      "sharpeTooltip": "Sharpe computed over the simulated period, including transaction costs and taxes. Not directly comparable with the \"OOS Sharpe\" on the model page, which measures the out-of-sample signal without costs or taxes. Reference (Sharpe, 1966): excess return per unit of risk.",
       "drawdownTooltip": "Maximum drawdown from a peak to the subsequent trough (Magdon-Ismail & Atiya, 2004). Measures the worst loss scenario experienced.",
       "alphaTooltip": "Alpha (Fama, 1970): strategy return above the passive benchmark (Buy & Hold). A positive alpha indicates value-creation ability above the market.",
       "adjustedReturnsTitle": "Adjusted returns",
@@ -802,7 +965,10 @@
       "capitalFlowsTitle": "Capital flows",
       "totalContributed": "Total contributed",
       "totalWithdrawn": "Total withdrawn",
-      "taxFromWithdrawals": "Tax from withdrawals"
+      "taxFromWithdrawals": "Tax from withdrawals",
+      "mwrHeadline": "IRR (investor's actual return)",
+      "annualizedOnContributed": "Annualised on amount contributed",
+      "demoBadge": "Sample"
     },
     "tax": {
       "title": "Spanish taxation",
@@ -817,7 +983,8 @@
         "rate": "Rate",
         "tax": "Tax"
       },
-      "legalNote": "Indicative simulation based on 2024 IRPF savings income brackets. Does not constitute tax advice. Consult a qualified tax advisor before making investment decisions."
+      "legalNote": "Indicative simulation based on 2024 IRPF savings income brackets. Does not constitute tax advice. Consult a qualified tax advisor before making investment decisions.",
+      "simplifiedNote": "Simplified calculation: applies the IRPF brackets once to the gain over the whole period, without annual tax years or four-year loss carry-forward. For guidance only, not tax advice."
     },
     "contributions": {
       "title": "Periodic contributions",
@@ -848,19 +1015,31 @@
       "analyzing": "Generating analysis…",
       "title": "AI Analysis",
       "footer": "Generated by Groq · llama-3.3-70b",
-      "error": "Failed to generate analysis."
+      "error": "Failed to generate analysis.",
+      "demoDisabled": "AI analysis is not available for the sample result."
     },
     "tooltips": {
       "equityChart": "Shows the total portfolio value over time, including the effect of buys, sells and taxes applied according to the selected tax regime. The dashed line is the Buy & Hold benchmark with the same initial capital.",
       "drawdownChart": "Drawdown measures the fall from the portfolio's historical peak to the lowest trough before recovery. A drawdown of -8% means the portfolio was worth 8% less than its previous peak at that point. The smaller in absolute value, the more stable the strategy.",
       "taxRegime": "Defines how taxes on realised gains are calculated. IRPF Individual applies progressive brackets from 19% to 27%. IS PYME applies a flat rate of 23%. IS General applies a flat rate of 25%.",
       "modelSelector": "The ML model that generates buy/sell signals. The metric shown indicates its out-of-sample (OOS) historical accuracy: Directional Accuracy for regression models, AUC-ROC for classifiers.",
+      "modelDegenerateTooltip": "This model is degenerate (it predicts a nearly constant value); its simulation does not reflect a real strategy.",
+      "modelLowSignalTooltip": "This model has a weak signal: it predicts with very little variation or confidence. It can be used, but its results should be interpreted with caution.",
       "transactionCost": "Cost applied to each buy or sell operation, expressed as a percentage of the amount. Includes broker commissions and bid-ask spread. Typical value: 0.1%.",
       "buyThreshold": "Minimum predicted return to execute a buy. Only applies to the model signal strategy. A higher threshold reduces the number of trades but may improve signal quality.",
       "sellThreshold": "Minimum predicted negative return (in absolute value) to execute a sell. Only applies to the model signal strategy.",
+      "buyThresholdClf": "Minimum predicted probability of price increase (P(up), between 0 and 1) required to execute a buy. Only applies to the model signal strategy with classification models.",
+      "sellThresholdClf": "Predicted probability of price increase (P(up), between 0 and 1) below which a sell or short position is executed. Only applies to the model signal strategy with classification models.",
       "sizingMethod": "Determines what fraction of available capital is invested in each trade. 'Full' invests 100%. 'Fraction' uses a fixed percentage. 'Kelly' applies the Kelly Criterion to maximise long-term growth.",
       "allowShort": "Allows the strategy to take short positions (betting on a fall) when the model signal is negative. If disabled, negative signals simply skip the buy but do not open short positions."
-    }
+    },
+    "inSampleWarningDated": "The model was trained on {date} using all available history: the simulated period before that date is in-sample and overstates the real result.",
+    "inSampleWarningGeneric": "This result uses the signal from a model trained on historical data: part of the simulated period may be in-sample and overstate the real result.",
+    "dataStartNotice": "There is no data before {actual}: you asked to start on {requested}, so the simulation starts on the first available date.",
+    "dataEndNotice": "There is no data after {actual}: you asked to end on {requested}, so the simulation ends on the last available date.",
+    "dataRangeNotice": "Data is only available from {actualStart} to {actualEnd}: you asked for {requestedStart} to {requestedEnd}, so the simulation covers only the available period.",
+    "demoLoginMsg": "You are viewing a sample result. Log in to run your own simulation.",
+    "demoLoadError": "The sample result could not be loaded."
   },
   "hyperparamDefs": {
     "baseline_mean": {
@@ -959,6 +1138,22 @@
       "colsample_bytree": {
         "label": "Column subsampling",
         "desc": "Fraction of features used per tree. Equivalent to max_features in Random Forest. 0.8 = 80% of features per tree."
+      },
+      "min_child_weight": {
+        "label": "Min child weight",
+        "desc": "Minimum sum of instance weight needed in a leaf. Higher = more conservative, avoids splits on too little data."
+      },
+      "gamma": {
+        "label": "Gamma",
+        "desc": "Minimum loss reduction required to make a split. Higher = simpler trees."
+      },
+      "reg_alpha": {
+        "label": "Reg alpha (L1)",
+        "desc": "L1 regularisation on weights. Pushes weights toward zero (feature selection)."
+      },
+      "reg_lambda": {
+        "label": "Reg lambda (L2)",
+        "desc": "L2 regularisation on weights. Penalises large weights, smooths the model."
       },
       "random_state": {
         "label": "Random seed",
@@ -1168,13 +1363,265 @@
       }
     }
   },
+  "auth": {
+    "nav": {
+      "login": "Sign in",
+      "logout": "Sign out"
+    },
+    "login": {
+      "title": "Sign in",
+      "email": "Email",
+      "password": "Password",
+      "submit": "Sign in",
+      "submitting": "Signing in…",
+      "noAccount": "Don't have an account?",
+      "registerLink": "Sign up",
+      "forgotLink": "Forgot your password?",
+      "resetSuccess": "Your password has been changed. You can now sign in with the new one.",
+      "verifiedSuccess": "Your email has been verified. You can now sign in.",
+      "captchaError": "The captcha could not be verified. Please try again.",
+      "rateLimited": "Too many failed attempts. You can try again in a little while.",
+      "rateLimitedWithTime": "Too many failed attempts. You can try again after {time}."
+    },
+    "passwordReset": {
+      "title": "Reset your password",
+      "email": "Email",
+      "submitRequest": "Send code",
+      "submittingRequest": "Sending…",
+      "requestError": "The captcha could not be verified. Please try again.",
+      "codeSent": "If that address is registered, you'll receive a 6-digit code.",
+      "code": "Code",
+      "newPassword": "New password",
+      "passwordHint": "At least 8 characters.",
+      "unsubscribeWarning": "Do not click \"Unsubscribe\" in that email: you would stop receiving recovery codes. If you already did, write to contact@stair-tfg.me",
+      "submitConfirm": "Change password",
+      "submittingConfirm": "Changing…",
+      "errorGeneric": "Invalid or expired code.",
+      "backToRequest": "Request another code",
+      "backToLogin": "Back to sign in"
+    },
+    "register": {
+      "title": "Create your account",
+      "email": "Email",
+      "password": "Password",
+      "passwordHint": "At least 8 characters.",
+      "submit": "Create account",
+      "submitting": "Creating account…",
+      "haveAccount": "Already have an account?",
+      "loginLink": "Sign in",
+      "captchaError": "The captcha could not be verified. Please try again.",
+      "legalNotice": "By creating your account you agree to the <terms>Terms of use</terms> and confirm you have read the <privacy>Privacy policy</privacy>."
+    },
+    "errors": {
+      "loginFailed": "Couldn't sign in. Check your credentials.",
+      "registerFailed": "Couldn't complete the registration.",
+      "generic": "Something went wrong. Please try again.",
+      "captchaLoadError": "The security check could not be loaded. This may be due to an ad blocker or your network connection: reload the page or email us at contact@stair-tfg.me."
+    },
+    "gate": {
+      "optimizeMsg": "Sign in to launch the optimization.",
+      "retrainMsg": "Sign in to retrain the model.",
+      "loginCta": "Sign in",
+      "emailVerificationMsg": "Verify your email to continue.",
+      "verifyEmailCta": "Verify email",
+      "simulateMsg": "Sign in to run the simulation.",
+      "aiAnalysisMsg": "Sign in to generate the AI analysis."
+    },
+    "emailVerification": {
+      "title": "Verify your email",
+      "email": "Email",
+      "submitRequest": "Send code",
+      "submittingRequest": "Sending…",
+      "requestError": "The captcha could not be verified. Please try again.",
+      "codeSent": "If that address has an account pending verification, you'll receive a 6-digit code.",
+      "codeLabel": "Code",
+      "deliveryHint": "It can take a couple of minutes to arrive. Check your spam folder too. If it still doesn't show up, request another code — it expires after 30 minutes. If no code arrives at all, email us at contact@stair-tfg.me.",
+      "unsubscribeWarning": "Do not click \"Unsubscribe\" in that email: you would stop receiving verification codes. If you already did, write to contact@stair-tfg.me",
+      "errorGeneric": "Invalid or expired code.",
+      "submitConfirm": "Verify",
+      "submittingConfirm": "Verifying…",
+      "resendLabel": "Resend code",
+      "resendIn": "Resend in {s}s",
+      "backToRequest": "Request another code"
+    },
+    "passwordVisibility": {
+      "show": "Show password",
+      "hide": "Hide password"
+    }
+  },
+  "legal": {
+    "avisoLegal": {
+      "title": "Legal notice",
+      "lastUpdated": "Last updated: July 2026",
+      "sections": [
+        {
+          "heading": "1. Site owner",
+          "body": "STAIR is a personal academic project, developed by Alejandro Varela Vázquez as a Final Degree Project at the University of A Coruña (UDC). It is not a registered company or a licensed financial entity. For any inquiry, contact: avarela@stair-tfg.me."
+        },
+        {
+          "heading": "2. Purpose and nature of the site",
+          "body": "This website (stair-tfg.me) offers data analysis tools, machine learning models and simulations on the S&P 500 index for purely academic, educational and technical demonstration purposes. It does not provide investment services, financial advice, portfolio management or securities brokerage."
+        },
+        {
+          "heading": "3. Terms of use",
+          "body": "Access to and use of this site is free and grants the status of user, which implies acceptance of the conditions included in this legal notice. The user agrees to make appropriate use of the site and not to use it for unlawful activities, activities that infringe third-party rights, or activities contrary to good faith."
+        },
+        {
+          "heading": "4. Intellectual property",
+          "body": "The code, design, text, the «STAIR» brand and other original content on this site are the property of its author, unless stated otherwise. Third-party market data and other financial information shown on the site belong to their respective sources and are shown for informational purposes."
+        },
+        {
+          "heading": "5. Disclaimer of liability",
+          "body": "The predictions, backtests and simulations offered by STAIR are the result of experimental models developed in an academic context. They do NOT constitute financial advice or an investment recommendation. The author does not guarantee the accuracy, continuous availability or absence of errors on the site, and is not responsible for decisions the user makes based on its content."
+        },
+        {
+          "heading": "6. Applicable law",
+          "body": "This legal notice is governed by Spanish law. Any dispute arising from the use of the site shall be submitted to the competent courts under the applicable regulations."
+        }
+      ]
+    },
+    "privacidad": {
+      "title": "Privacy policy",
+      "lastUpdated": "Last updated: September 2026",
+      "sections": [
+        {
+          "heading": "1. Data controller",
+          "body": "The controller responsible for processing the personal data collected at stair-tfg.me is Alejandro Varela Vázquez, in the context of an academic project (Final Degree Project, UDC). Contact: avarela@stair-tfg.me."
+        },
+        {
+          "heading": "2. Data collected",
+          "body": "When creating an account, the email address and a password are collected; the password is stored encrypted (hashed) and never in plain text, along with the account creation date and the email verification status. Providing the email address and password is required to register: without them it is not possible to create the account. During use of the service, the following are also processed: technical data for each session (dates and browser user agent), single-use codes for email verification and password recovery, which are stored encrypted, and failed login attempts, which are logged using an identifier cryptographically derived from the email address, never the email address in plain text. No other personal data (name, address, payment details, etc.) is requested."
+        },
+        {
+          "heading": "3. Purpose of processing",
+          "body": "The data is used exclusively to create and manage the user account, keep the session active (via an in-memory access token and a technical httpOnly session-refresh cookie), grant access to features such as training or simulating models, send the emails required for the service (verification codes, password-recovery codes, and security notices about the account), and protect the platform against abuse and unauthorized access. No commercial communications are sent."
+        },
+        {
+          "heading": "4. Legal basis",
+          "body": "The processing necessary to create and manage the account, keep the session active, grant access to the features and send the service's own emails is based on the performance of the Terms of use that the user accepts upon registering (Art. 6.1.b GDPR). The security measures — the anti-abuse verification on the forms, the limit on failed login attempts, and the notice sent to the account holder when someone attempts to register an email that already has an account — are based on the controller's legitimate interest in protecting the platform and its users' accounts (Art. 6.1.f GDPR). The user may object to this processing by writing to avarela@stair-tfg.me."
+        },
+        {
+          "heading": "5. Cookies",
+          "body": "STAIR uses two cookies, both technical and necessary for the site to function, and therefore exempt from the requirement to request prior consent: NEXT_LOCALE, which is set on any visit — even without being logged in — to remember the chosen language (Path=/, SameSite=Lax, no HttpOnly); and refresh_token, which is only set when logging in, to renew the session without asking for the credentials again (HttpOnly, Secure, SameSite=Lax, Path=/api/v1/auth, 7-day expiry). No analytics, advertising or third-party tracking cookies are used."
+        },
+        {
+          "heading": "6. Data retention",
+          "body": "Account and session data is retained for as long as the account remains active and is deleted together with it. Verification and recovery codes stop being valid 30 and 10 minutes after being issued, respectively, and failed login attempt records are deleted after 24 hours. The user may request deletion of their account and associated data at any time by writing to avarela@stair-tfg.me."
+        },
+        {
+          "heading": "7. Disclosure to third parties",
+          "body": "Personal data is not disclosed or sold to third parties. As this is a non-commercial academic project, there are no data transfers for advertising or monetization purposes."
+        },
+        {
+          "heading": "8. Data processors",
+          "body": "The following processors are used to provide the service, processing data on behalf of the controller: Hetzner Online GmbH (Germany), which hosts the server and the database in a data center located in Finland; Vercel Inc. (USA), which hosts the website, routes the application's requests to the server — including registration and login requests — and provides Vercel Analytics, which does not use cookies or persistent identifiers and only collects aggregated, anonymous usage statistics; Cloudflare, Inc. (USA), which protects and routes traffic to the server and provides Cloudflare Turnstile, the anti-abuse verification for the registration, login, password-recovery and email-verification forms, which processes the IP address and browser signals for the sole purpose of distinguishing humans from bots, and not for advertising purposes; and Brevo (France), which sends the service's emails. Vercel and Cloudflare may process data in the United States; those transfers are covered by their adherence to the EU-U.S. Data Privacy Framework."
+        },
+        {
+          "heading": "9. User rights",
+          "body": "The user may exercise their rights of access, rectification, erasure, objection, restriction of processing and portability by writing to avarela@stair-tfg.me, stating the right they wish to exercise."
+        },
+        {
+          "heading": "10. Right to lodge a complaint with the supervisory authority",
+          "body": "If you believe that the processing of your personal data does not comply with applicable regulations, you can file a complaint with the Spanish Data Protection Agency (Agencia Española de Protección de Datos, AEPD), C/ Jorge Juan 6, 28001 Madrid, Spain, or through its electronic office at www.aepd.es."
+        },
+        {
+          "heading": "11. Security",
+          "body": "Passwords are stored encrypted and access to data is restricted. No system is completely immune to security incidents; if unauthorized access is suspected, it is recommended to change the password and contact the controller."
+        }
+      ]
+    },
+    "terminos": {
+      "title": "Terms of use",
+      "lastUpdated": "Last updated: July 2026",
+      "sections": [
+        {
+          "heading": "1. Acceptance",
+          "body": "Accessing and using STAIR implies acceptance of these terms of use. If you do not agree with them, you must not use the site."
+        },
+        {
+          "heading": "2. Nature of the service",
+          "body": "STAIR is a research and technical demonstration platform developed as part of a Final Degree Project. The prediction models, backtests and simulations it offers are experimental and do NOT constitute financial advice, an investment recommendation, or an invitation to trade in the markets. Past performance does not guarantee future results."
+        },
+        {
+          "heading": "3. User accounts",
+          "body": "Access to certain features requires registration with an email address and a password. The user is responsible for keeping their credentials confidential and for all activity carried out from their account."
+        },
+        {
+          "heading": "4. Acceptable use",
+          "body": "The user agrees not to use the site for unlawful purposes, not to attempt to breach its security, not to automate mass access (scraping) that degrades the service, and not to use the platform in a way that misrepresents its academic nature."
+        },
+        {
+          "heading": "5. Service availability",
+          "body": "As this is an academic project without commercial infrastructure, continuous availability or a specific service level is not guaranteed. The site may experience interruptions, maintenance or changes without prior notice."
+        },
+        {
+          "heading": "6. Limitation of liability",
+          "body": "The author is not liable for direct or indirect financial losses arising from the use of the information, predictions or simulations offered by STAIR. Any investment decision is the sole responsibility of the user."
+        },
+        {
+          "heading": "7. Intellectual property",
+          "body": "All content on the site (code, design, text, brand) is the property of its author, unless otherwise stated, and may not be reproduced or distributed without express authorization."
+        },
+        {
+          "heading": "8. Changes",
+          "body": "These terms may be updated to reflect changes in the service or in applicable regulations. The version in force is always the one published on this page."
+        },
+        {
+          "heading": "9. Applicable law",
+          "body": "These terms are governed by Spanish law."
+        }
+      ]
+    }
+  },
   "footer": {
     "tagline": "S&P 500 analysis and prediction platform",
-    "udc": "Project born as a Final Degree Project at the University of A Coruña (UDC).",
+    "udc": "Built by Alejandro Varela. Data Science and Engineering, UDC.",
     "contact": "Contact",
     "links": "Links",
+    "legalLinks": {
+      "avisoLegal": "Legal notice",
+      "privacidad": "Privacy",
+      "terminos": "Terms of use"
+    },
     "comingSoon": "Coming soon",
     "disclaimer": "STAIR is a research platform developed in an academic setting. The information, predictions and simulations it provides do NOT constitute financial advice, investment recommendations, or an invitation to trade in the markets. Past performance does not guarantee future results. Any investment decision is the sole responsibility of the user.",
     "copyright": "© 2026 Alejandro Varela"
+  },
+  "about": {
+    "h1": "Alejandro Varela Vázquez",
+    "tagline": "Data Science and Engineering, Universidade da Coruña. Based in Turku, Finland. I built STAIR and I keep it running.",
+    "notADemo": {
+      "title": "Not a demo",
+      "body": "STAIR has been running unattended in production since late June 2026: a daily pipeline, 72 models in production, automatic monthly retraining with verified promotion, a public API and a multilingual front end. I submitted it as my final degree project and the system kept running. One person built it, deploys it, and fixes it when it breaks. Time from first commit to production: two and a half months."
+    },
+    "threeThings": {
+      "title": "Three things worth knowing",
+      "item1": {
+        "title": "A bug silently corrupted eight months of data.",
+        "body": "No test caught it. No monitor flagged it. It was invisible because every check I had verified that the system was responding, not that it was responding correctly. Coverage is not the same as knowing what you are covering."
+      },
+      "item2": {
+        "title": "Hyperparameter search: 8 h 23 min against 4 minutes.",
+        "body": "Optimising six neural networks took 8 h 23 min. The equivalent tree-based models took 4 minutes, on a 2 vCPU / 3.8 GB server. When compute is a real constraint rather than a line in a cloud bill, model selection is an engineering decision before it is a statistical one."
+      },
+      "item3": {
+        "title": "Most of the models do not beat buy and hold.",
+        "body": "None of the 72 robustly beat the baseline once transaction costs are discounted. That result is on <home>the front page of this site</home>, not buried in an appendix. Building the infrastructure to measure it honestly was the point."
+      }
+    },
+    "connect": {
+      "stackTitle": "Stack",
+      "stack": {
+        "item1": "PostgreSQL 14",
+        "item2": "Python · Prefect · pandas · SQLAlchemy",
+        "item3": "scikit-learn · XGBoost · PyTorch",
+        "item4": "FastAPI",
+        "item5": "Next.js · TypeScript"
+      },
+      "linksTitle": "Links",
+      "github": "GitHub",
+      "linkedin": "LinkedIn",
+      "email": "avarela@stair-tfg.me"
+    }
   }
 }

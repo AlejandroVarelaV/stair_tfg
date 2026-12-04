@@ -20,7 +20,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import date
 from enum import Enum
-from typing import List, Optional, Tuple
+from typing import Iterable, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -261,14 +261,24 @@ class TaxLot:
         buy_date:       Fecha de compra.
         shares:         Número de participaciones en este lote.
         cost_per_share: Precio de coste unitario (ya incluye comisión de compra).
-        deferred_loss:  Pérdida diferida adscrita a este lote (regla anti-lavado).
-                        Se asigna desde total_deferred_loss en open_lot() y se
-                        libera proporcionalmente en close_lots_fifo().
+        deferred_loss:  Pérdida diferida adscrita a este lote (regla anti-lavado,
+                        modo legado -- ver WashSaleTracker). Se asigna desde
+                        total_deferred_loss en open_lot() y se libera
+                        proporcionalmente en close_lots_fifo().
+        lot_id:         Identificador único y estable del lote (asignado por
+                        WashSaleTracker.open_lot(), nunca reutilizado). B5b:
+                        permite excluir "el lote que se vende" al comprobar si
+                        hubo una recompra genuina -- sin esto, la única compra
+                        de una operación LONG-flat-LONG de ida y vuelta se
+                        contaba a sí misma como "recompra reciente" de su
+                        propia venta (bug del hueco de 28.046,15€, ver
+                        check_wash_sale()).
     """
     buy_date: date
     shares: float
     cost_per_share: float
     deferred_loss: float = 0.0
+    lot_id: int = -1
 
 
 @dataclass
@@ -278,13 +288,53 @@ class WashSaleTracker:
     Si se vende con pérdida y se recompra el mismo activo en < 2 meses,
     la pérdida no es computable hasta la venta del lote recomprado.
 
-    Flujo de datos de la pérdida diferida:
+    SOLO PARA POSICIONES LARGAS (B5d): este tracker (open_lot/
+    close_lots_fifo/check_wash_sale) nunca se invoca para el P&L de
+    posiciones CORTAS -- BacktestEngine calcula el resultado de un corto
+    directamente ((precio_entrada - precio_salida) × acciones - coste) sin
+    pasar por WashSaleTracker en ningún punto. Es una limitación de
+    modelado deliberada, no un bug: la regla anti-lavado del art. 33.5
+    LIRPF está pensada para "recompra de valores homogéneos" tras una
+    venta con pérdida de una posición LARGA (poseída en cartera); aplicar
+    la misma mecánica de lotes FIFO a una posición corta (que nunca
+    "posee" el activo, sino que lo toma prestado) exigiría un modelo de
+    lotes de préstamo/cobertura distinto que este motor no implementa.
+    Documentado explícitamente aquí para que quede claro en el código, no
+    solo en la evidencia del diagnóstico.
+
+    Dos modos de determinación en check_wash_sale(), ambos alimentan el
+    mismo total_deferred_loss / expire_pending_losses():
+
+      MODO LEGADO (excluded_lot_ids=None, parámetro last_buy_date):
+      compara la venta contra una única fecha de última compra que pasa el
+      caller, mirando solo hacia ATRÁS. Se mantiene tal cual para no
+      romper los tests unitarios existentes que ejercitan WashSaleTracker
+      de forma aislada (sin BacktestEngine).
+
+      MODO COMPLETO (excluded_lot_ids=<lotes vendidos en esta operación>):
+      usado por BacktestEngine desde B5b/B5c -- consulta purchase_log (el
+      registro COMPLETO de compras del backtest, incluidas las forzadas
+      por aportaciones, nunca podado) y considera recompra genuina
+      cualquier compra en los WASH_SALE_DAYS anteriores O posteriores a la
+      venta, EXCLUYENDO explícitamente los lotes que se están vendiendo en
+      esta misma operación (que no son una "recompra": son la propia
+      posición que se liquida). BacktestEngine ejecuta este modo en
+      finalize(), después de recorrer todo el histórico -- no al vender
+      cada día -- porque el cálculo fiscal es una liquidación a posteriori
+      sobre el registro completo de operaciones (no una decisión de
+      trading): mirar compras futuras respecto a la venta está permitido
+      aquí y es necesario para detectar la dirección "venta con pérdida,
+      recompra posterior" sin la cual el hueco de 28.046,15€ nunca se
+      habría cerrado (ver AUDITORIA_B5.md / diagnóstico item 4a).
+
+    Flujo de datos de la pérdida diferida (idéntico en ambos modos):
       1. check_wash_sale()       → detecta el caso y acumula en total_deferred_loss.
       2. open_lot()              → absorbe total_deferred_loss en lot.deferred_loss
                                    del nuevo lote. [FIX B3: conexión que faltaba]
       3. close_lots_fifo()       → libera lot.deferred_loss al vender el lote.
       4. expire_pending_losses() → confirma como computable cualquier pérdida en
-                                   total_deferred_loss sin lote asociado. [FIX B2]
+                                   total_deferred_loss sin lote asociado. [FIX B2,
+                                   B5c: ahora SÍ se invoca desde BacktestEngine.finalize()]
 
     La implementación sigue el enfoque FIFO para los lotes de compra.
     """
@@ -293,6 +343,12 @@ class WashSaleTracker:
     # Pérdidas diferidas en tránsito: generadas por check_wash_sale() y
     # pendientes de adscribirse al próximo lote que se abra con open_lot().
     total_deferred_loss: float = 0.0
+    # B5b: registro COMPLETO de compras (lot_id, buy_date) -- a diferencia
+    # de `lots`, nunca se poda al vender: check_wash_sale() en modo
+    # completo lo necesita entero para poder mirar compras muy anteriores
+    # a un lote ya cerrado hace tiempo.
+    purchase_log: List[Tuple[int, date]] = field(default_factory=list)
+    _next_lot_id: int = 0
 
     def open_lot(self, buy_date: date, shares: float, cost_per_share: float,
                  deferred_loss: float = 0.0) -> None:
@@ -316,16 +372,24 @@ class WashSaleTracker:
                 "al lote %s.", deferred_loss, buy_date,
             )
 
+        lot_id = self._next_lot_id
+        self._next_lot_id += 1
+
         lot = TaxLot(
             buy_date=buy_date,
             shares=shares,
             cost_per_share=cost_per_share,
             deferred_loss=deferred_loss,
+            lot_id=lot_id,
         )
         self.lots.append(lot)
+        # B5b: purchase_log nunca se poda -- es el registro completo que
+        # check_wash_sale(excluded_lot_ids=...) necesita para el modo
+        # completo (ver docstring de la clase).
+        self.purchase_log.append((lot_id, buy_date))
         logger.debug(
-            "Lote abierto: %s  %.4f acc × %.4f€  (pérdida diferida=%.2f€)",
-            buy_date, shares, cost_per_share, deferred_loss,
+            "Lote abierto: %s  %.4f acc × %.4f€  (pérdida diferida=%.2f€, lot_id=%d)",
+            buy_date, shares, cost_per_share, deferred_loss, lot_id,
         )
 
     def close_lots_fifo(
@@ -333,7 +397,7 @@ class WashSaleTracker:
         sell_date: date,
         shares_to_sell: float,
         sell_price_per_share: float,
-    ) -> Tuple[float, float, float]:
+    ) -> Tuple[float, float, List[int]]:
         """
         Cierra lotes en orden FIFO y calcula ganancia/pérdida neta real.
 
@@ -343,22 +407,31 @@ class WashSaleTracker:
         la regla anti-lavado— ahora sí es fiscalmente computable.
 
         Returns:
-            (realized_gain, deferred_loss_released, wash_sale_loss_deferred)
+            (realized_gain, deferred_loss_released, consumed_lot_ids)
             - realized_gain:           ganancia o pérdida bruta de esta venta.
             - deferred_loss_released:  pérdidas diferidas de lotes anteriores
                                        que se liberan al vender este lote.
-            - wash_sale_loss_deferred: siempre 0.0 (calculado externamente
-                                       por check_wash_sale).
+            - consumed_lot_ids:        lot_id de TODOS los lotes de los que se
+                                       vendió algo en esta llamada (íntegra o
+                                       parcialmente). B5b: check_wash_sale()
+                                       en modo completo los necesita para
+                                       excluir "el lote que se vende" de la
+                                       comprobación de recompra -- antes se
+                                       pasaba un valor fijo (0.0) sin uso.
         """
         remaining = shares_to_sell
         realized_gain = 0.0
         deferred_released = 0.0
+        consumed_lot_ids: List[int] = []
 
-        consumed: List[int] = []
+        consumed_idx: List[int] = []
         for i, lot in enumerate(self.lots):
             if remaining <= 0:
                 break
             sold_from_lot = min(lot.shares, remaining)
+            if sold_from_lot <= 0:
+                continue
+            consumed_lot_ids.append(lot.lot_id)
             gain = sold_from_lot * (sell_price_per_share - lot.cost_per_share)
             realized_gain += gain
             # Liberar pérdida diferida proporcional de este lote
@@ -369,55 +442,94 @@ class WashSaleTracker:
             lot.shares -= sold_from_lot
             remaining -= sold_from_lot
             if lot.shares < 1e-9:
-                consumed.append(i)
+                consumed_idx.append(i)
 
         # Eliminar lotes consumidos (en orden inverso para no desplazar índices)
-        for i in reversed(consumed):
+        for i in reversed(consumed_idx):
             self.lots.pop(i)
 
         self.total_deferred_loss -= deferred_released
-        return realized_gain, deferred_released, 0.0
+        return realized_gain, deferred_released, consumed_lot_ids
 
     def check_wash_sale(
         self,
         sell_date: date,
         sell_loss: float,
-        last_buy_date: Optional[date],
+        last_buy_date: Optional[date] = None,
+        excluded_lot_ids: Optional[Iterable[int]] = None,
     ) -> Tuple[float, float]:
         """
         Determina si una pérdida realizada debe diferirse por la regla
-        anti-lavado (recompra en < 2 meses ANTES de la venta).
+        anti-lavado (recompra de valores homogéneos en los 2 meses
+        anteriores O posteriores a la venta -- art. 33.5 LIRPF).
 
-        Cuando se activa, deposita la pérdida en total_deferred_loss. La
-        siguiente llamada a open_lot() la adscrirá al nuevo lote, desde
-        donde close_lots_fifo() la liberará al vender.
+        Dos modos (ver docstring de la clase para el porqué de cada uno):
 
-        Para simplificar el modelo de backtest (no se conoce el futuro),
-        la regla solo mira hacia ATRÁS: si el último lote comprado fue hace
-        menos de WASH_SALE_DAYS días respecto a la venta, la pérdida se difiere.
-        La dirección futura (recompra posterior dentro de 61 días) se gestiona
-        mediante expire_pending_losses() si no hay recompra.
+        MODO COMPLETO (excluded_lot_ids no es None) -- el que usa
+        BacktestEngine desde B5b: busca en `purchase_log` (el registro
+        COMPLETO de compras, nunca podado) cualquier compra, EXCLUYENDO
+        los lotes en `excluded_lot_ids` (los que se están vendiendo en
+        ESTA misma operación -- no cuentan como "recompra" de sí mismos,
+        ver TaxLot.lot_id), dentro de ±WASH_SALE_DAYS días de sell_date.
+        Mira en ambas direcciones porque este modo se invoca desde
+        finalize(), con el registro completo del backtest ya conocido --
+        es contabilidad fiscal a posteriori, no una decisión de trading.
 
-        NOTA: si last_buy_date is None (no hay compra previa), la regla no
-        puede activarse —no hay "lavado" sin recompra— y la pérdida es
-        inmediatamente computable. El caller no debe invocar este método
-        esperando deferral cuando no existe compra previa.
+        MODO LEGADO (excluded_lot_ids es None, comportamiton preexistente,
+        sin cambios) -- compara sell_date contra el único `last_buy_date`
+        que pasa el caller, mirando SOLO hacia atrás
+        (0 <= sell_date - last_buy_date < WASH_SALE_DAYS). Si
+        last_buy_date is None, la regla no puede activarse -- no hay
+        "lavado" sin compra previa conocida -- y la pérdida es
+        inmediatamente computable.
+
+        En ambos modos, si se difiere, deposita la pérdida en
+        total_deferred_loss -- la siguiente llamada a open_lot() la
+        adscribirá al nuevo lote, desde donde close_lots_fifo() la
+        liberará al vender, o expire_pending_losses() la confirmará como
+        computable al cierre del backtest si ningún lote la absorbe.
 
         Args:
-            sell_date:      Fecha de venta.
-            sell_loss:      Pérdida realizada (valor negativo).
-            last_buy_date:  Fecha de la última compra del mismo activo.
+            sell_date:        Fecha de venta.
+            sell_loss:        Pérdida realizada (valor negativo).
+            last_buy_date:     Modo legado -- fecha de la última compra.
+            excluded_lot_ids: Modo completo -- lot_id de los lotes que se
+                              venden en esta operación (ver
+                              close_lots_fifo()).
 
         Returns:
             (computable_loss, deferred_loss): ambos >= 0 en valor absoluto.
             computable_loss + deferred_loss == abs(sell_loss)
         """
-        if sell_loss >= 0 or last_buy_date is None:
-            return 0.0, 0.0  # Sin pérdida o sin compra previa: nada que diferir
+        if sell_loss >= 0:
+            return 0.0, 0.0
 
         abs_loss = abs(sell_loss)
+
+        if excluded_lot_ids is not None:
+            excluded = set(excluded_lot_ids)
+            has_repurchase = any(
+                lot_id not in excluded
+                and abs((buy_date - sell_date).days) <= WASH_SALE_DAYS
+                for lot_id, buy_date in self.purchase_log
+            )
+            if has_repurchase:
+                logger.warning(
+                    "Regla anti-lavado activada (modo completo): venta %s "
+                    "con pérdida %.2f€ -- recompra genuina en ±%d días. "
+                    "Pérdida DIFERIDA.",
+                    sell_date, abs_loss, WASH_SALE_DAYS,
+                )
+                self.total_deferred_loss += abs_loss
+                return 0.0, abs_loss
+            return abs_loss, 0.0
+
+        # ── Modo legado (sin cambios de comportamiento) ────────────────────
+        if last_buy_date is None:
+            return 0.0, 0.0  # Sin compra previa: nada que diferir
+
         days_since_buy = (sell_date - last_buy_date).days
-        if days_since_buy < WASH_SALE_DAYS:
+        if 0 <= days_since_buy < WASH_SALE_DAYS:
             logger.warning(
                 "Regla anti-lavado activada: venta %s con pérdida %.2f€ "
                 "— última compra hace %d días (< %d). Pérdida DIFERIDA.",

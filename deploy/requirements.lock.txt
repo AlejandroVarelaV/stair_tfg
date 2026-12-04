@@ -169,3 +169,8 @@ websocket-client==1.9.0
 websockets==13.1
 xgboost==3.2.0
 yfinance==0.2.66
+passlib==1.7.4
+bcrypt==4.0.1
+PyJWT==2.10.1
+email-validator==2.3.0
+dnspython==2.8.0

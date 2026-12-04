@@ -17,9 +17,10 @@
  */
 
 import { useState, useId, useEffect, useRef } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams, usePathname } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import {
   useLaunchOptimization,
   useOptimization,
@@ -28,6 +29,9 @@ import {
   useStudyBestParams,
   useDeleteStudy,
 } from "@/lib/api/hooks/useOptimization";
+import { useAuthStatus } from "@/lib/auth/useAuthStatus";
+import { useAuthStore } from "@/lib/auth/store";
+import { isEmailNotVerified } from "@/lib/auth/api";
 import type { OptimizationStatus } from "@/lib/api/types";
 import { OptunaConvergenceChart } from "./OptunaConvergenceChart";
 import { HyperparamsDisplay } from "./HyperparamsDisplay";
@@ -137,7 +141,6 @@ export interface OptimizationPanelProps {
   granularity:    "daily" | "weekly" | "monthly";
   defaultHorizon?: 1 | 5 | 21;
   taskType?:      string;
-  sessionId?:     string;
 }
 
 export function OptimizationPanel({
@@ -145,17 +148,33 @@ export function OptimizationPanel({
   granularity,
   defaultHorizon = 21,
   taskType,
-  sessionId,
 }: OptimizationPanelProps) {
-  const t        = useTranslations("modelos.optuna");
-  const panelId  = useId();
-  const _sid     = useId();
-  const sid      = sessionId ?? _sid;
+  const t          = useTranslations("modelos.optuna");
+  const tAuth      = useTranslations("auth.gate");
+  const locale     = useLocale();
+  const panelId    = useId();
+  const authStatus = useAuthStatus();
+  const user       = useAuthStore((s) => s.user);
+  // Para gates de "disparar o no" (enabled de queries, clic de acción):
+  // loading y anonymous deben comportarse igual (no disparar nada). Para
+  // decidir QUÉ pintar hace falta el tri-estado completo (ver más abajo).
+  const isAuthed     = authStatus === "authenticated";
+  // is_verified sale del store, igual que en /verificar — no se llama a
+  // fetchMe() aquí, el 403 de /optimize es la red de seguridad para el caso
+  // en que este dato esté obsoleto.
+  const isUnverified = isAuthed && user != null && !user.is_verified;
 
   // ── URL-driven horizon ─────────────────────────────────────────────────── //
   const searchP   = useSearchParams();
   const pathname  = usePathname();
   const router    = useRouter();
+
+  const loginHref = `/${locale}/login?redirect=${encodeURIComponent(
+    `${pathname}${searchP.toString() ? `?${searchP.toString()}` : ""}`
+  )}`;
+  const verifyHref = `/${locale}/verificar?redirect=${encodeURIComponent(
+    `${pathname}${searchP.toString() ? `?${searchP.toString()}` : ""}`
+  )}`;
 
   const horizonRaw = parseInt(searchP.get("horizon") ?? "", 10);
   const horizon: 1 | 5 | 21 = (HORIZON_OPTIONS as readonly number[]).includes(horizonRaw)
@@ -178,16 +197,19 @@ export function OptimizationPanel({
   const jobId = jobIds[horizon] ?? null;
   const [nTrials,      setNTrials]      = useState<number>(50);
   const [confirmOpen,  setConfirmOpen]  = useState(false);
+  const [showLoginHint, setShowLoginHint] = useState(false);
+  const [showVerifyHint, setShowVerifyHint] = useState(false);
 
   // ── Queries ────────────────────────────────────────────────────────────── //
   const { data: status }     = useOptimization(jobId);
-  const trialQ               = useStudyTrials({ ...studyParams, hasActiveJob: ACTIVE.includes(status?.status as OptimizationStatus) });
-  const bestParamsQ          = useStudyBestParams(studyParams);
+  // Sin sesión no hay estudio propio que pedir — disparar solo produce un 401 inútil.
+  const trialQ               = useStudyTrials({ ...studyParams, hasActiveJob: ACTIVE.includes(status?.status as OptimizationStatus), enabled: isAuthed });
+  const bestParamsQ          = useStudyBestParams({ ...studyParams, enabled: isAuthed });
 
   // Badge counts for all horizon tabs (shared cache key with trialQ when horizons match)
-  const badge1  = useStudyTrials({ modelName, granularity, horizon: 1,  taskType: derivedTaskType });
-  const badge5  = useStudyTrials({ modelName, granularity, horizon: 5,  taskType: derivedTaskType });
-  const badge21 = useStudyTrials({ modelName, granularity, horizon: 21, taskType: derivedTaskType });
+  const badge1  = useStudyTrials({ modelName, granularity, horizon: 1,  taskType: derivedTaskType, enabled: isAuthed });
+  const badge5  = useStudyTrials({ modelName, granularity, horizon: 5,  taskType: derivedTaskType, enabled: isAuthed });
+  const badge21 = useStudyTrials({ modelName, granularity, horizon: 21, taskType: derivedTaskType, enabled: isAuthed });
   const badgeTrials: Record<1|5|21, number | undefined> = {
     1:  badge1.data?.n_trials,
     5:  badge5.data?.n_trials,
@@ -224,9 +246,28 @@ export function OptimizationPanel({
   }, [currentStatus]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function handleLaunch() {
+    if (!isAuthed) {
+      setShowLoginHint(true);
+      return;
+    }
+    if (isUnverified) {
+      setShowVerifyHint(true);
+      return;
+    }
+    setShowLoginHint(false);
+    setShowVerifyHint(false);
     launchMut.mutate(
-      { session_id: sid, model_name: modelName, granularity, horizon, task_type: derivedTaskType, n_trials: nTrials },
-      { onSuccess: (res) => setJobIds(prev => ({ ...prev, [horizon]: res.job_id })) }
+      { model_name: modelName, granularity, horizon, task_type: derivedTaskType, n_trials: nTrials },
+      {
+        onSuccess: (res) => setJobIds(prev => ({ ...prev, [horizon]: res.job_id })),
+        onError: (err) => {
+          // Red de seguridad para is_verified obsoleto en el store: el 403
+          // real del backend manda por encima del gate proactivo de arriba.
+          if (isEmailNotVerified(err)) {
+            router.push(verifyHref);
+          }
+        },
+      }
     );
   }
 
@@ -404,91 +445,150 @@ export function OptimizationPanel({
           </div>
         )}
 
-        {/* ── Launch / add-more controls (not shown while active) ──────── */}
-        {!isActive && (
-          <div className="space-y-3">
-            {/* n_trials selector */}
-            <div className="flex items-center gap-3 flex-wrap">
-              <span className="text-xs font-semibold uppercase tracking-widest" style={{ color: MUTED }}>
-                {t("nTrialsLabel")}
-              </span>
-              <div className="flex rounded-md overflow-hidden border" style={{ borderColor: BORDER }}>
-                {N_TRIALS_OPTIONS.map((n) => (
-                  <button
-                    key={n}
-                    onClick={() => setNTrials(n)}
-                    className={`px-3 py-1.5 text-xs font-mono font-semibold transition-colors ${
-                      nTrials === n ? "text-[#080c10]" : "hover:opacity-80"
-                    }`}
-                    style={{
-                      background: nTrials === n ? ACCENT : undefined,
-                      color:      nTrials === n ? "#080c10" : PRIMARY,
-                    }}
-                  >
-                    {n}
-                  </button>
-                ))}
-              </div>
-              <span className="text-[10px]" style={{ color: MUTED }}>{t("recommended50")}</span>
-            </div>
+        {/* ── Aún no se sabe (refresh silencioso en vuelo): ni error ni
+               "inicia sesión" — un skeleton, para no mentir en la ventana
+               de loading. ──────────────────────────────────────────────── */}
+        {authStatus === "loading" && (
+          <div
+            className="rounded-lg border p-4 animate-pulse h-24"
+            style={{ borderColor: BORDER }}
+          />
+        )}
 
-            {/* Launch button */}
-            <div className="flex gap-2 flex-wrap">
-              <button
-                onClick={handleLaunch}
-                disabled={launchMut.isPending}
-                className="flex-1 rounded py-2 text-sm font-semibold uppercase tracking-widest hover:opacity-80 disabled:opacity-40"
-                style={{ background: ACCENT, color: "#080c10" }}
+        {/* ── Sin sesión: invitación a iniciar sesión en vez de chart/error ── */}
+        {authStatus === "anonymous" && (
+          <div
+            className="rounded-lg border px-4 py-3 text-xs"
+            style={{ borderColor: BORDER, background: "rgba(59,130,246,0.06)" }}
+          >
+            <p style={{ color: MUTED }}>
+              {t("loginRequired")}{" "}
+              <Link
+                href={loginHref}
+                className="font-semibold hover:underline"
+                style={{ color: ACCENT }}
               >
-                {launchMut.isPending
-                  ? t("launching")
-                  : hasStudy
-                    ? t("addTrials", { n: nTrials })
-                    : t("launch", { n: nTrials })}
-              </button>
-
-              {/* "Start from scratch" — only if study exists */}
-              {hasStudy && (
-                <button
-                  onClick={() => setConfirmOpen(true)}
-                  disabled={isActive}
-                  className="rounded px-3 py-2 text-xs font-semibold border hover:opacity-80 disabled:opacity-40"
-                  style={{ borderColor: BORDER, color: MUTED }}
-                  title={t("restartTitle")}
-                >
-                  ↻ {t("restart")}
-                </button>
-              )}
-            </div>
-
-            {launchMut.isError && (
-              <p className="text-xs" style={{ color: RED }}>
-                {launchMut.error instanceof Error
-                  ? launchMut.error.message
-                  : t("launchError")}
-              </p>
-            )}
+                {tAuth("loginCta")}
+              </Link>
+            </p>
           </div>
         )}
 
-        {/* ── Best hyperparams ─────────────────────────────────────────── */}
-        <HyperparamsDisplay
-          data={bestParamsQ.data}
-          isLoading={bestParamsQ.isLoading}
-          modelName={modelName}
-        />
+        {authStatus === "authenticated" && (
+          <>
+            {/* ── Launch / add-more controls (not shown while active) ────── */}
+            {!isActive && (
+              <div className="space-y-3">
+                {/* n_trials selector */}
+                <div className="flex items-center gap-3 flex-wrap">
+                  <span className="text-xs font-semibold uppercase tracking-widest" style={{ color: MUTED }}>
+                    {t("nTrialsLabel")}
+                  </span>
+                  <div className="flex rounded-md overflow-hidden border" style={{ borderColor: BORDER }}>
+                    {N_TRIALS_OPTIONS.map((n) => (
+                      <button
+                        key={n}
+                        onClick={() => setNTrials(n)}
+                        className={`px-3 py-1.5 text-xs font-mono font-semibold transition-colors ${
+                          nTrials === n ? "text-[#080c10]" : "hover:opacity-80"
+                        }`}
+                        style={{
+                          background: nTrials === n ? ACCENT : undefined,
+                          color:      nTrials === n ? "#080c10" : PRIMARY,
+                        }}
+                      >
+                        {n}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="text-[10px]" style={{ color: MUTED }}>{t("recommended50")}</span>
+                </div>
 
-        {/* ── Convergence chart ────────────────────────────────────────── */}
-        {trialQ.data && trialQ.data.trials.length >= 3 && (
-          <div className="space-y-3">
-            <h4 className="text-xs font-display font-semibold uppercase tracking-widest" style={{ color: MUTED }}>
-              {t("convergenceTitle")}
-            </h4>
-            <OptunaConvergenceChart
-              trials={trialQ.data.trials}
-              studyName={trialQ.data.study_name}
+                {/* Launch button */}
+                <div className="flex gap-2 flex-wrap">
+                  <button
+                    onClick={handleLaunch}
+                    disabled={launchMut.isPending}
+                    className="flex-1 rounded py-2 text-sm font-semibold uppercase tracking-widest hover:opacity-80 disabled:opacity-40"
+                    style={{ background: ACCENT, color: "#080c10" }}
+                  >
+                    {launchMut.isPending
+                      ? t("launching")
+                      : hasStudy
+                        ? t("addTrials", { n: nTrials })
+                        : t("launch", { n: nTrials })}
+                  </button>
+
+                  {/* "Start from scratch" — only if study exists */}
+                  {hasStudy && (
+                    <button
+                      onClick={() => setConfirmOpen(true)}
+                      disabled={isActive}
+                      className="rounded px-3 py-2 text-xs font-semibold border hover:opacity-80 disabled:opacity-40"
+                      style={{ borderColor: BORDER, color: MUTED }}
+                      title={t("restartTitle")}
+                    >
+                      ↻ {t("restart")}
+                    </button>
+                  )}
+                </div>
+
+                {launchMut.isError && !isEmailNotVerified(launchMut.error) && (
+                  <p className="text-xs" style={{ color: RED }}>
+                    {launchMut.error instanceof Error
+                      ? launchMut.error.message
+                      : t("launchError")}
+                  </p>
+                )}
+
+                {showLoginHint && !isAuthed && (
+                  <p className="text-xs" style={{ color: MUTED }}>
+                    {tAuth("optimizeMsg")}{" "}
+                    <Link
+                      href={loginHref}
+                      className="font-semibold hover:underline"
+                      style={{ color: ACCENT }}
+                    >
+                      {tAuth("loginCta")}
+                    </Link>
+                  </p>
+                )}
+
+                {showVerifyHint && isUnverified && (
+                  <p className="text-xs" style={{ color: MUTED }}>
+                    {tAuth("emailVerificationMsg")}{" "}
+                    <Link
+                      href={verifyHref}
+                      className="font-semibold hover:underline"
+                      style={{ color: ACCENT }}
+                    >
+                      {tAuth("verifyEmailCta")}
+                    </Link>
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* ── Best hyperparams ─────────────────────────────────────── */}
+            <HyperparamsDisplay
+              data={bestParamsQ.data}
+              isLoading={bestParamsQ.isLoading}
+              modelName={modelName}
             />
-          </div>
+
+            {/* ── Convergence chart ────────────────────────────────────── */}
+            {trialQ.data && trialQ.data.trials.length >= 3 && (
+              <div className="space-y-3">
+                <h4 className="text-xs font-display font-semibold uppercase tracking-widest" style={{ color: MUTED }}>
+                  {t("convergenceTitle")}
+                </h4>
+                <OptunaConvergenceChart
+                  trials={trialQ.data.trials}
+                  studyName={trialQ.data.study_name}
+                />
+              </div>
+            )}
+          </>
         )}
       </div>
     </>

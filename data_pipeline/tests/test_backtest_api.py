@@ -14,11 +14,19 @@ DISEÑO DE TESTS:
   precios produce los mismos resultados.
 """
 
+from contextlib import contextmanager
+
 import numpy as np
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 from unittest.mock import MagicMock, patch
+
+
+@contextmanager
+def _fake_slot():
+    """Simula try_acquire_slot() concediendo siempre el hueco de concurrencia."""
+    yield object()
 
 
 @pytest.fixture(scope="module")
@@ -50,6 +58,30 @@ def _patch_load_prices(mock_spy_prices):
     """
     with patch("api.routers.backtest._load_prices", return_value=mock_spy_prices):
         yield
+
+
+@pytest.fixture(autouse=True)
+def _authenticated_and_unmetered(auth_override):
+    """
+    POST /backtest/run ahora exige Depends(get_verified_user) y pasa por
+    cuota diaria + hueco de concurrencia antes de ejecutar (ver item 5-7 del
+    plan). Este módulo prueba el MOTOR de backtest a través del endpoint,
+    no la cuota ni la concurrencia (que tienen su propia suite dedicada,
+    test_backtest_quota_and_guards.py) — así que:
+      - reutiliza `auth_override` de conftest.py (usuario id=1, verificado)
+        para no chocar con los tests de 401/403 de la otra suite.
+      - parchea la reserva de cuota para que siempre tenga hueco: sin esto,
+        los ~12 POSTs de este módulo agotarían BACKTEST_DAILY_LIMIT=10 y
+        empezarían a fallar con 429 a partir del 11.º, dependiendo del
+        orden de ejecución de pytest.
+      - parchea el hueco de concurrencia para que siempre esté libre: los
+        tests de este módulo no corren en paralelo entre sí, pero
+        compartirían el lock real de Postgres con otras suites si se
+        ejecutan en la misma sesión de test.
+    """
+    with patch("api.routers.backtest._reserve_quota", return_value=True), \
+         patch("api.routers.backtest.try_acquire_slot", side_effect=_fake_slot):
+        yield auth_override
 
 
 _BUY_AND_HOLD_PAYLOAD = {
@@ -104,6 +136,91 @@ def test_model_signal_without_model_name_returns_422(client):
     }
     resp = client.post("/api/v1/backtest/run", json=payload)
     assert resp.status_code == 422
+
+
+class _FakeWindowModel:
+    """
+    Simula el padding de lookback-1 ceros de gru.py/lstm.py::predict()
+    (nunca se modifica gru.py -- ver B6): antepone `lookback-1` filas de
+    ceros a lo que reciba y predice con una ventana deslizante, así que el
+    resultado en las primeras `lookback-1` filas depende de si esas filas
+    tenían historial real por delante (X completo) o ceros sintéticos
+    (X ya recortado a [start, end] antes de predecir -- el bug de B6).
+    """
+    lookback = 5
+
+    def predict(self, X):
+        arr = X.to_numpy(dtype=float)
+        pad = np.zeros((self.lookback - 1, arr.shape[1]))
+        padded = np.vstack([pad, arr])
+        return np.array([
+            padded[i : i + self.lookback].sum() for i in range(len(arr))
+        ])
+
+
+def test_load_model_predictions_same_dates_regardless_of_start_date():
+    """
+    B6: _load_model_predictions debe predecir sobre X COMPLETO y aplicar
+    la máscara [start, end] DESPUÉS de predecir -- las predicciones en las
+    fechas COMUNES a dos rangos con distinto start_date deben coincidir.
+
+    Antes de B6, recortar X a [start, end] ANTES de predecir hacía que el
+    padding de ceros del modelo (lookback-1 filas) ocupara el lugar de
+    historial real descartado por el recorte, cambiando las primeras
+    lookback-1 predicciones de cualquier rango cuyo start_date no
+    coincidiera con el arranque real del histórico.
+    """
+    from datetime import date as _date
+    from unittest.mock import MagicMock
+
+    n = 30
+    dates_full = pd.DatetimeIndex(pd.bdate_range("2022-01-03", periods=n))
+    rng = np.random.default_rng(1)
+    X_full = pd.DataFrame(
+        rng.normal(0, 1, size=(n, 3)), columns=["f1", "f2", "f3"], index=range(n)
+    )
+    y_full = pd.Series(rng.normal(0, 1, n))
+
+    metadata = MagicMock()
+    metadata.task_type             = "regression"
+    metadata.feature_cols          = ["f1", "f2", "f3"]
+    metadata.nan_passthrough_cols  = []
+    metadata.imputation_mechanism  = "none"
+    metadata.imputation_constants  = {}
+    metadata.scaler_state          = None  # GRU: scaler interno, no en metadata
+    metadata.trained_at            = "2022-01-01T00:00:00"
+
+    fake_model = _FakeWindowModel()
+
+    from api.routers.backtest import _load_model_predictions
+
+    with patch(
+        "data_pipeline.ml.serialization.get_best_model",
+        return_value=(fake_model, metadata),
+    ), patch(
+        "data_pipeline.ml.ml_contract._reconstruct_inference_X",
+        return_value=(X_full, y_full, dates_full),
+    ):
+        # Rango A: desde el arranque real del histórico.
+        preds_a, _, _, _ = _load_model_predictions(
+            db_url="unused", ticker="SPY", model_name="gru", horizon=1,
+            granularity="daily",
+            start=dates_full[0].date(), end=dates_full[-1].date(),
+        )
+        # Rango B: empieza 10 días después -- distinto start_date.
+        start_b = dates_full[10].date()
+        preds_b, _, _, _ = _load_model_predictions(
+            db_url="unused", ticker="SPY", model_name="gru", horizon=1,
+            granularity="daily",
+            start=start_b, end=dates_full[-1].date(),
+        )
+
+    common_dates = preds_b.index
+    pd.testing.assert_series_equal(
+        preds_a.loc[common_dates], preds_b.loc[common_dates],
+        check_names=False,
+        obj="predicciones en fechas comunes con start_date distinto",
+    )
 
 
 def test_invalid_strategy_returns_422(client):
@@ -205,6 +322,102 @@ def test_invalid_tax_regime_returns_422(client):
     payload = {**_BUY_AND_HOLD_PAYLOAD, "tax_regime": "regimen_inventado"}
     resp = client.post("/api/v1/backtest/run", json=payload)
     assert resp.status_code == 422
+
+
+def test_buy_and_hold_with_contributions_benchmark_return_equals_total_return(client):
+    """
+    B2: con strategy_name='buy_and_hold' y aportaciones periódicas, la
+    estrategia ES su propio benchmark — benchmark_return debe ser
+    exactamente igual a total_return (mismo BacktestResult, mismo
+    denominador total_contributed), y alpha debe ser 0.
+    """
+    payload = {
+        **_BUY_AND_HOLD_PAYLOAD,
+        "periodic_contributions": {
+            "tranches": [{"amount": 200.0, "frequency": "monthly"}],
+        },
+    }
+    resp = client.post("/api/v1/backtest/run", json=payload)
+    assert resp.status_code == 200, resp.text
+    metrics = resp.json()["metrics"]
+    assert metrics["benchmark_return"] is not None
+    assert metrics["alpha"] is not None
+    assert metrics["benchmark_return"] == pytest.approx(metrics["total_return"], abs=1e-9)
+    assert metrics["alpha"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_benchmark_return_and_alpha_null_when_bh_fails(client):
+    """
+    B2: si la ejecución del benchmark B&H falla, benchmark_return y alpha
+    deben quedar en null -- nunca en 0, que se confundiría con un
+    benchmark real de retorno plano.
+
+    `_execute_backtest` importa run_backtest localmente como `_engine` en
+    cada llamada (`from data_pipeline.backtest.backtest_engine import
+    run_backtest as _engine`), así que para interceptar esa llamada hay que
+    parchear la función en su módulo de origen, no el nombre local.
+    """
+    payload = {**_MEAN_REVERSION_PAYLOAD}
+
+    from data_pipeline.backtest.backtest_engine import run_backtest as _real_run_backtest
+    from data_pipeline.backtest.strategies import BuyAndHoldStrategy
+
+    def _flaky_run_backtest(*args, **kwargs):
+        strategy = kwargs.get("strategy", args[1] if len(args) > 1 else None)
+        if isinstance(strategy, BuyAndHoldStrategy):
+            raise RuntimeError("boom: benchmark B&H no disponible (simulado)")
+        return _real_run_backtest(*args, **kwargs)
+
+    with patch(
+        "data_pipeline.backtest.backtest_engine.run_backtest",
+        side_effect=_flaky_run_backtest,
+    ):
+        resp = client.post("/api/v1/backtest/run", json=payload)
+
+    assert resp.status_code == 200, resp.text
+    metrics = resp.json()["metrics"]
+    assert metrics["benchmark_return"] is None
+    assert metrics["alpha"] is None
+
+
+def test_first_day_never_contributes_legacy(client):
+    """
+    B3b: el primer día del backtest nunca recibe aportación -- ese flujo
+    ya es initial_capital. Ruta legacy (periodic_contribution_amount/
+    frequency): 2022-01-01..2022-12-31 cubre 12 meses distintos, así que
+    n_contributions debe ser 11 (12 - 1), no 12.
+    """
+    payload = {
+        **_BUY_AND_HOLD_PAYLOAD,
+        "periodic_contribution_amount":    200.0,
+        "periodic_contribution_frequency": "monthly",
+    }
+    resp = client.post("/api/v1/backtest/run", json=payload)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    months = {(pt["date"][:4], pt["date"][5:7]) for pt in body["equity_curve"]}
+    assert body["n_contributions"] == len(months) - 1, (
+        f"n_contributions={body['n_contributions']} vs meses distintos-1="
+        f"{len(months) - 1} (meses={len(months)})"
+    )
+
+
+def test_first_day_never_contributes_tranches(client):
+    """B3b, ruta de tramos (periodic_contributions.tranches)."""
+    payload = {
+        **_BUY_AND_HOLD_PAYLOAD,
+        "periodic_contributions": {
+            "tranches": [{"amount": 200.0, "frequency": "monthly"}],
+        },
+    }
+    resp = client.post("/api/v1/backtest/run", json=payload)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    months = {(pt["date"][:4], pt["date"][5:7]) for pt in body["equity_curve"]}
+    assert body["n_contributions"] == len(months) - 1, (
+        f"n_contributions={body['n_contributions']} vs meses distintos-1="
+        f"{len(months) - 1} (meses={len(months)})"
+    )
 
 
 def test_dates_inverted_returns_422(client):

@@ -10,12 +10,16 @@ ENDPOINT:
 from __future__ import annotations
 
 import logging
+import math
 import os
-from typing import Optional
+from datetime import date
+from typing import List, Optional
 
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
+from api.auth.dependencies import get_verified_user
+from api.quota_db import reserve as _reserve_quota, seconds_until_midnight_utc
 from api.schemas import BacktestAnalysisRequest, BacktestAnalysisResponse
 
 logger = logging.getLogger(__name__)
@@ -23,7 +27,13 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Analysis"])
 
 _GROQ_URL   = "https://api.groq.com/openai/v1/chat/completions"
-_GROQ_MODEL = "llama-3.3-70b-versatile"
+_GROQ_MODEL = "openai/gpt-oss-20b"
+
+# Cuota diaria por usuario para POST /analysis/backtest-summary (llama a la
+# API de pago de Groq) — ver api/quota_db.py y migración
+# 046_endpoint_quota.sql. Configurable por entorno para tests/staging.
+AI_ANALYSIS_DAILY_LIMIT: int = int(os.getenv("AI_ANALYSIS_DAILY_LIMIT", "5"))
+_QUOTA_ENDPOINT_KEY = "ai_analysis"
 
 # ─── System prompts por idioma ────────────────────────────────────────────────
 
@@ -184,6 +194,68 @@ def _build_user_prompt(req: BacktestAnalysisRequest) -> str:
 
 
 # =========================================================================== #
+# Validación de coherencia de métricas (antes de reservar cuota)               #
+# =========================================================================== #
+
+_ALPHA_MAX_ABS     = 5.0    # |alpha| > 500 pp es un valor imposible/roto
+_CAGR_TOLERANCE_PP = 0.05   # 5 puntos porcentuales
+
+
+def _validate_metrics_consistency(req: BacktestAnalysisRequest) -> List[str]:
+    """
+    Comprueba invariantes básicos de las métricas del backtest ANTES de
+    reservar cuota diaria y llamar a la API de pago de Groq -- un payload
+    con métricas rotas (p.ej. alpha desbordado por un denominador
+    incompatible, cagr incoherente con total_return, una TIR que no
+    converge) no debería consumir cuota ni generar un análisis en lenguaje
+    natural sobre números sin sentido.
+
+    Devuelve la lista de comprobaciones que fallaron (vacía si todo OK).
+    """
+    checks: List[str] = []
+
+    # 1) |alpha| > 5 (500 puntos porcentuales). Un valor así solo puede
+    #    venir de un denominador incompatible entre estrategia y benchmark
+    #    (ver B2 en plan_backtest.md) o de datos corruptos -- nunca de una
+    #    estrategia real, por optimista o pésima que sea.
+    if req.benchmark_total_return is not None:
+        alpha = req.total_return - req.benchmark_total_return
+        if abs(alpha) > _ALPHA_MAX_ABS:
+            checks.append(
+                f"alpha={alpha:.4f} supera el máximo admitido (±{_ALPHA_MAX_ABS})"
+            )
+
+    # 2) Sin aportaciones periódicas: cagr debe ser coherente con
+    #    total_return y la duración del período (tolerancia 5 pp). Con
+    #    aportaciones, total_return y cagr no siguen la relación simple
+    #    (1+cagr)**años -- dependen del calendario de flujos (ver TWR/MWR)
+    #    -- así que el check se omite en ese caso.
+    has_contributions = req.total_contributed is not None and req.total_contributed > 0
+    if not has_contributions:
+        try:
+            start = date.fromisoformat(req.start_date)
+            end   = date.fromisoformat(req.end_date)
+            years = (end - start).days / 365.25
+        except ValueError:
+            years = 0.0
+        if years > 0:
+            implied_total_return = (1.0 + req.cagr) ** years - 1.0
+            if abs(implied_total_return - req.total_return) > _CAGR_TOLERANCE_PP:
+                checks.append(
+                    f"cagr={req.cagr:.4f} implica total_return≈{implied_total_return:.4f} "
+                    f"en {years:.2f} años, pero total_return={req.total_return:.4f} "
+                    f"(tolerancia ±{_CAGR_TOLERANCE_PP})"
+                )
+
+    # 3) mwr no finito (NaN/Inf) -- una TIR que no converge no debería
+    #    describirse en lenguaje natural como si fuera un número real.
+    if req.mwr is not None and not math.isfinite(req.mwr):
+        checks.append(f"mwr no es finito: {req.mwr!r}")
+
+    return checks
+
+
+# =========================================================================== #
 # POST /analysis/backtest-summary                                               #
 # =========================================================================== #
 
@@ -194,18 +266,51 @@ def _build_user_prompt(req: BacktestAnalysisRequest) -> str:
     summary="Análisis de backtest con IA",
     description=(
         "Genera un análisis en lenguaje natural de los resultados de un backtest "
-        "usando la API de Groq (llama-3.3-70b-versatile). "
+        "usando la API de Groq (openai/gpt-oss-20b). "
         "Requiere la variable de entorno `GROQ_API_KEY`."
     ),
+    responses={
+        429: {"description": "Cuota diaria agotada (reason='daily_quota_exceeded')."},
+    },
 )
-async def analyze_backtest(req: BacktestAnalysisRequest) -> BacktestAnalysisResponse:
+async def analyze_backtest(
+    req: BacktestAnalysisRequest,
+    current_user: dict = Depends(get_verified_user),
+) -> BacktestAnalysisResponse:
     """
     Analiza los resultados del backtest usando Groq LLM.
 
     - Requiere GROQ_API_KEY en el entorno.
     - Soporta locales 'es' (español), 'en' (inglés) y 'gl' (galego).
     - Devuelve un análisis de ~200-300 palabras en texto libre.
+    - Orden: auth (Depends) -> validación de coherencia de métricas ->
+      cuota diaria -> ejecución. La validación va ANTES de reservar cuota:
+      un payload con métricas rotas no debe consumir cuota ni llegar a
+      llamar a Groq. Sin hueco de concurrencia (a diferencia de POST
+      /backtest/run) — este endpoint solo hace una llamada de red a Groq,
+      no ejecuta BacktestEngine.
     """
+    checks = _validate_metrics_consistency(req)
+    if checks:
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "inconsistent_metrics", "checks": checks},
+        )
+
+    if not _reserve_quota(current_user["id"], _QUOTA_ENDPOINT_KEY, AI_ANALYSIS_DAILY_LIMIT):
+        retry_after = seconds_until_midnight_utc()
+        raise HTTPException(
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+            detail={
+                "error": "rate_limit_exceeded",
+                "reason": "daily_quota_exceeded",
+                "endpoint": _QUOTA_ENDPOINT_KEY,
+                "limit": AI_ANALYSIS_DAILY_LIMIT,
+                "retry_after_sec": retry_after,
+            },
+        )
+
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     if not api_key:
         raise HTTPException(

@@ -128,3 +128,106 @@
     transform: scaleX(1);
   }
 }
+
+/* Blog article body, rendered from markdown by `marked`. Scoped to
+   .article-content so it never leaks into the rest of the site. */
+.article-content {
+  overflow-wrap: break-word;
+}
+
+.article-content p {
+  margin: 0 0 1em;
+}
+
+.article-content h2 {
+  margin: 2em 0 0.75em;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.article-content h3 {
+  margin: 1.5em 0 0.5em;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.article-content ul,
+.article-content ol {
+  margin: 0 0 1em 1.25em;
+}
+
+.article-content li {
+  margin: 0.35em 0;
+}
+
+.article-content li > ul,
+.article-content li > ol {
+  margin-top: 0.35em;
+  margin-bottom: 0;
+}
+
+.article-content code {
+  background: var(--bg-card-hover);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.1em 0.4em;
+  font-family: var(--font-mono), monospace;
+  font-size: 0.9em;
+  overflow-wrap: break-word;
+}
+
+.article-content strong {
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+.article-content blockquote {
+  margin: 1em 0;
+  padding: 0.5em 1em;
+  border-left: 3px solid var(--accent);
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+/* Tables: scrollable on their own axis so a wide table never forces the
+   page body to scroll horizontally on mobile. */
+.article-content table {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  margin: 1.5em 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border-collapse: collapse;
+  font-size: 0.9em;
+}
+
+.article-content thead {
+  background: var(--bg-card-hover);
+}
+
+.article-content th,
+.article-content td {
+  padding: 0.65em 1em;
+  border: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.article-content th {
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+.article-content td {
+  color: var(--text-muted);
+}
+
+/* Both tables in this article have their label column(s) first and their
+   numeric data in the trailing 3 columns, so align those right by
+   position rather than editing the markdown to mark alignment. */
+.article-content th:nth-last-child(-n + 3),
+.article-content td:nth-last-child(-n + 3) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}

@@ -71,10 +71,14 @@ const prefersReducedMotion = useReducedMotion();
         {t("tagline")}
       </motion.p>
 
-      {/* 2. StAIr — climax, strong blur, slower focus */}
-      <motion.div variants={logo} className="mb-10">
+      {/* 2. StAIr — climax, strong blur, slower focus. This IS the h1: it's the
+          visually dominant element of the page. The description is real,
+          visible text (not aria-label — Google doesn't index that, and it
+          would clobber the accessible name if the wordmark span were left
+          visible too). */}
+      <motion.h1 variants={logo} className="mb-10">
         <span
-          className="font-display text-[var(--accent)]"
+          className="font-display text-[var(--accent)] block"
           style={{
             fontSize: "clamp(5rem, 12vw, 11rem)",
             letterSpacing: "0.01em",
@@ -84,7 +88,17 @@ const prefersReducedMotion = useReducedMotion();
         >
           St<span style={{ color: aiColor }}>AI</span>r
         </span>
-      </motion.div>
+        <span
+          className="font-ui text-[var(--text-primary)] block mt-3"
+          style={{
+            fontSize: "clamp(1.1rem, 2.2vw, 1.5rem)",
+            fontWeight: 600,
+            maxWidth: "44ch",
+          }}
+        >
+          {t("heroHeading")}
+        </span>
+      </motion.h1>
 
       {/* 3. CTA buttons — both primary, Tutorial left, Pase directo right */}
       <motion.div variants={item} className="flex items-center gap-4 flex-wrap">
@@ -93,9 +107,13 @@ const prefersReducedMotion = useReducedMotion();
           size="lg"
           rightIcon={<ArrowRight size={18} />}
           onClick={() => {
-            const el = document.getElementById("market-section");
+            const el = document.getElementById("about");
             if (!el) return;
-            const offset = 72;
+            // Valor ajustado empíricamente: About ya aporta su propio padding
+            // superior (py-16), así que un offset igual a la altura de la
+            // cabecera (96px) sumaba ambas separaciones y dejaba asomar el
+            // borde inferior de la sección anterior.
+            const offset = 48;
             const top = el.getBoundingClientRect().top + window.scrollY - offset;
             window.scrollTo({ top, behavior: "smooth" });
           }}

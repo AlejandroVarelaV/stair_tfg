@@ -1,7 +1,9 @@
 # Caddyfile — reverse proxy para api.stair-tfg.me
-# HTTPS automático: Caddy obtiene/renueva certificados Let's Encrypt
-# (requisito: el registro DNS api.stair-tfg.me debe apuntar a la IP del droplet
-#  antes del primer `docker compose up`, para que el challenge HTTP-01 funcione)
+# TLS con certificado ESTATICO (Cloudflare Origin CA), NO Let's Encrypt: la
+# directiva `tls` de abajo carga origin-cert.pem/origin-key.pem del disco, no
+# hace ACME ni challenge HTTP-01. Esos dos ficheros deben existir en
+# ./caddy/certs/ en el host ANTES del primer `docker compose up` (se montan
+# como bind mount de solo lectura, ver docker-compose.yml).
 
 api.stair-tfg.me {
 
@@ -32,12 +34,19 @@ api.stair-tfg.me {
 
         # Ocultar la cabecera Server (no revelar Caddy/versión)
         -Server
-
-        # Content-Security-Policy: comentado porque la API sirve JSON puro y
-        # /docs (Swagger UI) necesita inline scripts. Activar solo si se sirve
-        # HTML propio.
-        # Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
     }
+
+    # CSP fuera del bloque header{} de arriba porque necesita dos valores
+    # distintos según la ruta. /docs, /redoc y /openapi.json sirven Swagger
+    # UI/ReDoc, que cargan JS/CSS desde cdn.jsdelivr.net y usan un <script>
+    # inline — necesitan una política laxa. El resto de la API sirve JSON
+    # puro y no necesita cargar nada — política restrictiva a 'none'.
+    @docs path /docs* /redoc* /openapi.json
+    @api  not path /docs* /redoc* /openapi.json
+
+    header @api Content-Security-Policy "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+
+    header @docs Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; img-src 'self' data: https://fastapi.tiangolo.com; font-src 'self' https://cdn.jsdelivr.net; connect-src 'self'; frame-ancestors 'none'"
 
     # ── CORS ────────────────────────────────────────────────────────────────
     # NO configurar CORS aquí: FastAPI ya lo gestiona con ALLOWED_ORIGINS.

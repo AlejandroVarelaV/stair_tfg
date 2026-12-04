@@ -34,7 +34,7 @@ REFERENCIAS:
 
 from __future__ import annotations
 
-from typing import Callable, Tuple
+from typing import Callable, Optional, Tuple
 
 import numpy as np
 from scipy import stats as _stats
@@ -279,6 +279,79 @@ def deflated_sharpe_ratio(
     )
 
     return probabilistic_sharpe_ratio(sr_obs, T, skewness, kurtosis, sr_benchmark=sr_max_expected)
+
+
+def dsr_from_annualized(
+    sr_obs_annualized: float,
+    sr_std_across_trials_annualized: float,
+    skewness: float,
+    kurtosis: float,
+    t_obs: int,
+    horizon: int,
+    periods_per_year: float,
+    n_trials: int,
+) -> Optional[float]:
+    """
+    Núcleo compartido de conversión de unidades para el DSR (OPT-04).
+
+    deflated_sharpe_ratio() espera sr_obs y sr_std_across_trials POR PERÍODO
+    (no anualizados) y T = observaciones IID. Los callers (run_optuna_study.py,
+    hpo.py) solo conocen valores ANUALIZADOS y T crudo (retornos solapados si
+    horizon > 1): esta función hace la ÚNICA conversión correcta para que
+    ambos no puedan volver a divergir (bug histórico: hpo.py pasaba unidades
+    anualizadas y T crudo directamente a deflated_sharpe_ratio, saturando el
+    DSR a ~1.0 o colapsándolo a ~0).
+
+    Conversión
+    ----------
+    - sr_obs y sr_std se dividen por sqrt(periods_per_year) para pasar de
+      anualizado a per-período. Deben convertirse con el MISMO factor o el
+      benchmark sr_max_expected queda en una escala distinta a sr_obs.
+    - T se corrige a T_efectivo = t_obs // horizon: los retornos de
+      horizonte h > 1 se solapan (cada fila comparte h-1 días con la
+      siguiente), por lo que T bruto sobrecuenta observaciones IID.
+      Para h=1 no hay solapamiento y T_efectivo == t_obs.
+
+    Parameters
+    ----------
+    sr_obs_annualized : float
+        Sharpe ratio anualizado del mejor trial/candidato.
+    sr_std_across_trials_annualized : float
+        Desviación estándar (anualizada) de los Sharpe entre trials.
+    skewness, kurtosis : float
+        Estadísticos de los retornos del mejor trial (kurtosis raw, no excess).
+    t_obs : int
+        Observaciones de validación crudas (sin ajustar por solapamiento).
+    horizon : int
+        Horizonte de la predicción, usado para T_efectivo = t_obs // horizon.
+    periods_per_year : float
+        Períodos independientes por año (annualization_factor / horizon).
+    n_trials : int
+        Número de trials/candidatos evaluados (penalización por selección
+        múltiple).
+
+    Returns
+    -------
+    Optional[float]
+        DSR en [0, 1], o None si T_efectivo < 2 o sr_std <= 0 (piso: datos
+        insuficientes para una estimación no trivial).
+    """
+    t_effective = t_obs // horizon
+    if t_effective < 2 or sr_std_across_trials_annualized <= 0:
+        return None
+
+    sqrt_ppy = np.sqrt(periods_per_year)
+    sr_obs_pp = sr_obs_annualized / sqrt_ppy
+    sr_std_pp = sr_std_across_trials_annualized / sqrt_ppy
+
+    return deflated_sharpe_ratio(
+        sr_obs=sr_obs_pp,
+        T=t_effective,
+        skewness=skewness,
+        kurtosis=kurtosis,
+        n_trials=n_trials,
+        sr_std_across_trials=sr_std_pp,
+    )
 
 
 # =========================================================================== #

@@ -174,6 +174,14 @@ class TrainingResult:
     hpo_dsr: Optional[float] = None
     # Deflated Sharpe Ratio del estudio HPO del modelo final (OPT-04).
     # Interpreta el Sharpe in-sample del estudio, no el Sharpe OOS nested.
+    dsr_sr_obs: Optional[float] = None
+    dsr_sr_std: Optional[float] = None
+    dsr_skew: Optional[float] = None
+    dsr_kurt: Optional[float] = None
+    dsr_t_obs: Optional[int] = None
+    dsr_n_trials: Optional[int] = None
+    # Inputs agregados del DSR (dsr_inputs, migración 036). Poblados junto
+    # con hpo_dsr — todos None si hpo_dsr es None (sin DSR que auditar).
     stacking_metrics: Optional[Dict[str, float]] = None
     # Populated for stacking_clf: oof_rf_xgb_correlation, meta_coef_rf, meta_coef_xgb.
     n_parameters: Optional[int] = None
@@ -1105,6 +1113,13 @@ def train_and_evaluate(
     best_hyperparams: Optional[Dict[str, Any]] = None   # final model HP (paso 5)
     best_hyperparams_per_fold: List[Optional[Dict[str, Any]]] = []
     hpo_dsr_final: Optional[float] = None
+    # Inputs agregados del DSR del modelo final (dsr_inputs, migración 036).
+    dsr_sr_obs_final: Optional[float] = None
+    dsr_sr_std_final: Optional[float] = None
+    dsr_skew_final: Optional[float] = None
+    dsr_kurt_final: Optional[float] = None
+    dsr_t_obs_final: Optional[int] = None
+    dsr_n_trials_final: Optional[int] = None
 
     # ── 2. Walk-forward split + entrenamiento por fold ───────────────── #
     fold_metrics: List[Dict[str, Any]] = []
@@ -1366,6 +1381,13 @@ def train_and_evaluate(
                 annualization_factor=_ANNUALIZATION_BY_GRANULARITY[granularity],
             )
             hpo_dsr_final = _raw_final_hp.get("_hpo_dsr")
+            if hpo_dsr_final is not None:
+                dsr_sr_obs_final   = _raw_final_hp.get("_hpo_sr")
+                dsr_sr_std_final   = _raw_final_hp.get("_hpo_sr_std")
+                dsr_skew_final     = _raw_final_hp.get("_hpo_skew")
+                dsr_kurt_final     = _raw_final_hp.get("_hpo_kurt")
+                dsr_t_obs_final    = _raw_final_hp.get("_hpo_t_obs")
+                dsr_n_trials_final = _raw_final_hp.get("_hpo_n_trials")
             best_hyperparams = strip_hpo_meta(_raw_final_hp) if _raw_final_hp else None
             if best_hyperparams:
                 model.set_params(**best_hyperparams)
@@ -1488,6 +1510,12 @@ def train_and_evaluate(
         best_hyperparams=best_hyperparams if best_hyperparams else None,
         best_hyperparams_per_fold=best_hyperparams_per_fold,
         hpo_dsr=hpo_dsr_final,
+        dsr_sr_obs=dsr_sr_obs_final,
+        dsr_sr_std=dsr_sr_std_final,
+        dsr_skew=dsr_skew_final,
+        dsr_kurt=dsr_kurt_final,
+        dsr_t_obs=dsr_t_obs_final,
+        dsr_n_trials=dsr_n_trials_final,
         stacking_metrics=stacking_metrics,
         n_parameters=n_parameters,
         training_time_seconds=training_time_seconds,
@@ -1507,11 +1535,14 @@ def _register_model_run(
     result: TrainingResult,
     status: str = "ok",
     error_msg: str = "",
+    owner_user_id: Optional[int] = None,
+    source_optimize_job_id: Optional[int] = None,
 ) -> Optional[int]:
     """
     Inserta un registro en la tabla model_runs de PostgreSQL.
 
-    Schema (004_model_runs.sql):
+    Schema (004_model_runs.sql; owner_user_id/source_optimize_job_id
+    añadidos en 033_model_runs_owner.sql):
         ticker, model_name, granularity, horizon, task_type,
         trained_at, directional_acc, oos_mae, oos_rmse, oos_r2,
         n_train_samples, model_path, status, error_msg.
@@ -1524,6 +1555,13 @@ def _register_model_run(
         "ok" | "error"
     error_msg : str
         Mensaje de error si status="error".
+    owner_user_id : int, opcional
+        None (default) → modelo PÚBLICO, igual que antes de 033. Con un
+        user_id, el modelo queda PRIVADO de ese usuario (cola `jobs`,
+        verbo retrain caso B — ver scripts/run_job_worker.py).
+    source_optimize_job_id : int, opcional
+        FK al job 'optimize' (tabla jobs) cuyo best_params/DSR se
+        heredaron para este entrenamiento. Trazabilidad del caso B.
 
     Notes
     -----
@@ -1553,7 +1591,7 @@ def _register_model_run(
                 best_hyperparams,
                 oof_rf_xgb_correlation, meta_coef_rf, meta_coef_xgb,
                 n_parameters, training_time_seconds,
-                optuna_dsr, run_tag
+                optuna_dsr, run_tag, owner_user_id, source_optimize_job_id
             ) VALUES (
                 :ticker, :model_name, :granularity, :horizon, :task_type,
                 :trained_at, :directional_acc, :oos_mae, :oos_rmse, :oos_r2,
@@ -1564,7 +1602,7 @@ def _register_model_run(
                 CAST(:best_hyperparams AS JSONB),
                 :oof_rf_xgb_correlation, :meta_coef_rf, :meta_coef_xgb,
                 :n_parameters, :training_time_seconds,
-                :optuna_dsr, :run_tag
+                :optuna_dsr, :run_tag, :owner_user_id, :source_optimize_job_id
             )
             ON CONFLICT ON CONSTRAINT model_runs_uk
             DO UPDATE SET
@@ -1592,7 +1630,9 @@ def _register_model_run(
                 n_parameters                = EXCLUDED.n_parameters,
                 training_time_seconds       = EXCLUDED.training_time_seconds,
                 optuna_dsr                  = EXCLUDED.optuna_dsr,
-                run_tag                     = EXCLUDED.run_tag
+                run_tag                     = EXCLUDED.run_tag,
+                owner_user_id               = EXCLUDED.owner_user_id,
+                source_optimize_job_id      = EXCLUDED.source_optimize_job_id
             RETURNING id
             """
         )
@@ -1631,6 +1671,8 @@ def _register_model_run(
             "training_time_seconds":        result.training_time_seconds,
             "optuna_dsr":                   result.hpo_dsr,
             "run_tag":                      getattr(result, "run_tag", None),
+            "owner_user_id":                owner_user_id,
+            "source_optimize_job_id":       source_optimize_job_id,
         }
 
         engine = create_engine(db_url)
@@ -1655,6 +1697,40 @@ def _register_model_run(
                 result.model.model_name,
                 result.horizon,
             )
+
+            # ── Persistir los inputs del DSR (dsr_inputs, migración 036) ── #
+            # source_optimize_job_id no-None ⇒ caso B (los inputs vienen de
+            # la optimización heredada, ver _handle_retrain_from_optimize);
+            # None ⇒ 'hpo' (inputs calculados dentro de este entrenamiento).
+            _dsr_inputs = {
+                "sr_obs_annualized":               result.dsr_sr_obs,
+                "sr_std_across_trials_annualized":  result.dsr_sr_std,
+                "skewness":                          result.dsr_skew,
+                "kurtosis":                          result.dsr_kurt,
+                "t_obs":                             result.dsr_t_obs,
+                "n_trials":                          result.dsr_n_trials,
+            }
+            if run_id is not None and all(v is not None for v in _dsr_inputs.values()):
+                try:
+                    from data_pipeline.ml.serialization import persist_dsr_inputs  # noqa: PLC0415
+                    persist_dsr_inputs(
+                        db_url=db_url,
+                        model_run_id=run_id,
+                        inputs=_dsr_inputs,
+                        source="optimize_job" if source_optimize_job_id is not None else "hpo",
+                        source_optimize_job_id=source_optimize_job_id,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "No se pudo persistir dsr_inputs para model_run_id=%s: %s",
+                        run_id, exc,
+                    )
+            else:
+                logger.warning(
+                    "model_run_id=%s tiene optuna_dsr pero faltan inputs para "
+                    "dsr_inputs (%s) — no se persiste fila de auditoría.",
+                    run_id, _dsr_inputs,
+                )
 
         return run_id
 

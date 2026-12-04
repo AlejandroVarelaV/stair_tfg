@@ -82,7 +82,15 @@ def _stub_get_run_logger():
 _WINDOWS = [5, 10, 21, 63, 126, 252]
 
 # Columnas protegidas: si ya tienen valor en BD no se sobrescriben.
-_PROTECTED_COLS = {"vix_close", "news_sentiment_score", "news_article_count"}
+# Las tres de LM están aquí porque _load_from_db no las carga (no forman
+# parte de su SELECT) y este script tampoco las recalcula (no importa nada
+# de lm_sentiment.py) — sin COALESCE llegan a out[col]=None en _upsert_backfill
+# y el UPSERT las pone a NULL, borrando lo que ya había en BD (ver incidente
+# 2026-08-17: 1722 valores puestos a NULL en producción).
+_PROTECTED_COLS = {
+    "vix_close", "news_sentiment_score", "news_article_count",
+    "news_lm_pos_ratio", "news_lm_neg_ratio", "news_lm_polarity",
+}
 
 # Columnas de VIX sentiment (mismo algoritmo que merge_sentiment en sentiment.py)
 _VIX_SENTIMENT_WINDOW = 252

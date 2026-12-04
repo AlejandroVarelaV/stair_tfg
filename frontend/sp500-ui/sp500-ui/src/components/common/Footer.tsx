@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useTranslations } from "next-intl";
+import Link from "next/link";
+import { useLocale, useTranslations } from "next-intl";
 import { Mail } from "lucide-react";
 import { clsx } from "clsx";
 
@@ -43,13 +43,10 @@ function GitHubIcon() {
 
 export function Footer() {
   const t = useTranslations("footer");
-  const [showComingSoon, setShowComingSoon] = useState(false);
+  const locale = useLocale();
 
-  useEffect(() => {
-    if (!showComingSoon) return;
-    const id = setTimeout(() => setShowComingSoon(false), 3000);
-    return () => clearTimeout(id);
-  }, [showComingSoon]);
+  const legalLinkClass =
+    "text-[var(--text-muted)] hover:text-[var(--accent)] transition-colors duration-150";
 
   const iconLinkClass =
     "text-[var(--text-muted)] hover:text-[var(--accent)] transition-colors duration-150";
@@ -83,7 +80,9 @@ export function Footer() {
               className="text-xs font-ui leading-relaxed"
               style={{ color: "var(--text-muted)", opacity: 0.75 }}
             >
-              {t("udc")}
+              <Link href={`/${locale}/about`} className={legalLinkClass}>
+                {t("udc")}
+              </Link>
             </p>
           </div>
 
@@ -160,33 +159,15 @@ export function Footer() {
                 <TikTokIcon />
               </a>
 
-              {/* GitHub — coming soon, no href */}
-              <div className="relative">
-                <button
-                  type="button"
-                  aria-label="GitHub"
-                  onClick={() => setShowComingSoon((v) => !v)}
-                  className={clsx(
-                    iconLinkClass,
-                    "bg-transparent border-0 p-0 cursor-pointer"
-                  )}
-                >
-                  <GitHubIcon />
-                </button>
-                {showComingSoon && (
-                  <span
-                    className="absolute -top-9 left-1/2 -translate-x-1/2 whitespace-nowrap text-xs rounded-md px-2 py-1 pointer-events-none z-10"
-                    style={{
-                      background: "var(--bg-card)",
-                      color: "var(--text-primary)",
-                      border: "1px solid var(--border)",
-                      boxShadow: "0 2px 8px rgba(0,0,0,0.18)",
-                    }}
-                  >
-                    {t("comingSoon")}
-                  </span>
-                )}
-              </div>
+              <a
+                href="https://github.com/AlejandroVarelaV/stair_tfg"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="GitHub"
+                className={iconLinkClass}
+              >
+                <GitHubIcon />
+              </a>
             </div>
           </div>
         </div>
@@ -201,10 +182,26 @@ export function Footer() {
         {/* Disclaimer */}
         <p
           className="text-xs font-ui leading-relaxed mb-4"
-          style={{ color: "var(--text-muted)", opacity: 0.7 }}
+          style={{ color: "var(--text-muted)" }}
         >
           {t("disclaimer")}
         </p>
+
+        {/* Legal links */}
+        <nav
+          aria-label={t("links")}
+          className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 mb-4 text-xs font-ui"
+        >
+          <Link href={`/${locale}/aviso-legal`} className={legalLinkClass}>
+            {t("legalLinks.avisoLegal")}
+          </Link>
+          <Link href={`/${locale}/privacidad`} className={legalLinkClass}>
+            {t("legalLinks.privacidad")}
+          </Link>
+          <Link href={`/${locale}/terminos`} className={legalLinkClass}>
+            {t("legalLinks.terminos")}
+          </Link>
+        </nav>
 
         {/* Copyright */}
         <p

@@ -697,3 +697,203 @@ class TestFeatureImportanceEndpoint:
             resp = client.get("/api/v1/models/xgboost/feature-importance")
 
         assert resp.json()["ticker"] is None
+
+
+# =========================================================================== #
+# TestLatestRunSelection
+# =========================================================================== #
+
+
+class TestLatestRunSelection:
+    """
+    Verifica el fix del CTE `latest_runs` en `_feature_importance_db`
+    (bug real: xgboost/SPY devolvía 404 porque el run más reciente, id=448,
+    es privado y sin filas SHAP, mientras el run público con SHAP era el 431).
+
+    A diferencia de `TestFeatureImportanceEndpoint` (que mockea `_engine` con
+    filas ya canned, sin ejecutar SQL real), aquí se necesita ejecutar la
+    query real para probar la lógica del CTE (DISTINCT ON + EXISTS +
+    owner_user_id IS NULL). Se usa una conexión real a Postgres dentro de
+    una transacción que SIEMPRE se revierte (rollback) en el teardown de la
+    fixture — no se hace commit en ningún test, así que no queda ningún
+    residuo en la BD. El ticker fixture usa un prefijo exclusivo de test
+    para no colisionar con datos reales.
+    """
+
+    TICKER = "QATEST1"
+    MODEL_NAME = "xgboost"
+    METHOD = "shap"
+
+    @pytest.fixture
+    def db_txn(self):
+        from sqlalchemy import create_engine
+
+        db_url = os.environ.get("DATABASE_URL", "postgresql:///market_data")
+        try:
+            engine = create_engine(db_url, pool_pre_ping=True)
+            conn = engine.connect()
+            txn = conn.begin()
+        except Exception as exc:
+            pytest.skip(f"No se puede conectar a la BD de test: {exc}")
+
+        yield conn
+
+        txn.rollback()
+        conn.close()
+        engine.dispose()
+
+    @staticmethod
+    def _fake_engine(conn):
+        """
+        Engine-like wrapper cuyo .connect() reutiliza la MISMA conexión
+        transaccional del test (para que las queries del endpoint vean las
+        filas insertadas por el fixture, todavía no commiteadas) y cuyo
+        __exit__ no la cierra (el cierre real lo hace el fixture db_txn).
+        """
+        fake = MagicMock()
+        ctx = MagicMock()
+        ctx.__enter__ = MagicMock(return_value=conn)
+        ctx.__exit__ = MagicMock(return_value=False)
+        fake.connect.return_value = ctx
+        return fake
+
+    def _insert_run(self, conn, run_id, created_at, owner_user_id=None, valid_user_id=None):
+        from sqlalchemy import text as sql_text
+
+        if owner_user_id is not None and valid_user_id is None:
+            raise ValueError("owner_user_id requiere valid_user_id existente (FK)")
+
+        conn.execute(
+            sql_text("""
+                INSERT INTO model_runs (
+                    id, ticker, model_name, granularity, horizon, task_type,
+                    trained_at, status, created_at, owner_user_id
+                ) VALUES (
+                    :id, :ticker, :model_name, 'daily', 21, 'regression',
+                    :created_at, 'ok', :created_at, :owner_user_id
+                )
+            """),
+            {
+                "id": run_id,
+                "ticker": self.TICKER,
+                "model_name": self.MODEL_NAME,
+                "created_at": created_at,
+                "owner_user_id": owner_user_id,
+            },
+        )
+
+    def _insert_shap_row(self, conn, run_id, feature_name="vol_21d"):
+        from sqlalchemy import text as sql_text
+
+        conn.execute(
+            sql_text("""
+                INSERT INTO model_shap_importance (
+                    model_run_id, ticker, model_name, task_type, fold_index,
+                    feature_name, mean_abs_shap, rank_in_fold, method
+                ) VALUES (
+                    :model_run_id, :ticker, :model_name, 'regression', 0,
+                    :feature_name, 0.05, 1, :method
+                )
+            """),
+            {
+                "model_run_id": run_id,
+                "ticker": self.TICKER,
+                "model_name": self.MODEL_NAME,
+                "feature_name": feature_name,
+                "method": self.METHOD,
+            },
+        )
+
+    def _existing_user_id(self, conn):
+        from sqlalchemy import text as sql_text
+
+        row = conn.execute(sql_text("SELECT id FROM users LIMIT 1")).fetchone()
+        if row is None:
+            pytest.skip("No hay usuarios en la BD de test para probar owner_user_id.")
+        return row[0]
+
+    def test_ignores_newest_run_without_shap(self, db_txn):
+        """
+        Run más reciente (público) sin filas SHAP: el CTE debe ignorarlo y
+        elegir el run anterior que sí tiene SHAP, en vez de devolver 404.
+        Reproduce el bug real (448 sin SHAP, más reciente que 431 con SHAP).
+        """
+        from api.routers.models import _feature_importance_db
+
+        older_with_shap = 900001
+        newest_without_shap = 900002
+
+        self._insert_run(db_txn, older_with_shap, "2026-06-09 21:55:09+02")
+        self._insert_shap_row(db_txn, older_with_shap, feature_name="vol_21d")
+
+        self._insert_run(db_txn, newest_without_shap, "2026-07-05 21:10:11+02")
+        # newest_without_shap no tiene filas en model_shap_importance.
+
+        with patch("api.routers.models._engine", self._fake_engine(db_txn)):
+            result = _feature_importance_db(self.MODEL_NAME, self.TICKER, self.METHOD)
+
+        assert result.features[0].feature_name == "vol_21d"
+        assert result.n_folds_total == 1
+
+    def test_ignores_private_run_even_if_newest_with_shap(self, db_txn):
+        """
+        Run más reciente con SHAP pero PRIVADO (owner_user_id no nulo): no
+        debe usarse para la vista pública. Debe elegir el run público más
+        antiguo que también tenga SHAP.
+        """
+        from api.routers.models import _feature_importance_db
+
+        user_id = self._existing_user_id(db_txn)
+
+        public_older_with_shap = 900011
+        private_newest_with_shap = 900012
+
+        self._insert_run(db_txn, public_older_with_shap, "2026-06-09 21:55:09+02")
+        self._insert_shap_row(db_txn, public_older_with_shap, feature_name="public_feat")
+
+        self._insert_run(
+            db_txn,
+            private_newest_with_shap,
+            "2026-07-05 21:10:11+02",
+            owner_user_id=user_id,
+            valid_user_id=user_id,
+        )
+        self._insert_shap_row(db_txn, private_newest_with_shap, feature_name="private_feat")
+
+        with patch("api.routers.models._engine", self._fake_engine(db_txn)):
+            result = _feature_importance_db(self.MODEL_NAME, self.TICKER, self.METHOD)
+
+        assert result.features[0].feature_name == "public_feat"
+
+    def test_404_when_no_public_run_has_shap(self, db_txn):
+        """
+        Ningún run público tiene SHAP del method pedido (solo hay un run
+        privado con SHAP, o un run público sin SHAP): debe seguir siendo 404,
+        el caso legítimo de "sin datos".
+        """
+        from fastapi import HTTPException
+
+        from api.routers.models import _feature_importance_db
+
+        user_id = self._existing_user_id(db_txn)
+
+        public_without_shap = 900021
+        private_with_shap = 900022
+
+        self._insert_run(db_txn, public_without_shap, "2026-06-09 21:55:09+02")
+        # sin filas SHAP.
+
+        self._insert_run(
+            db_txn,
+            private_with_shap,
+            "2026-07-05 21:10:11+02",
+            owner_user_id=user_id,
+            valid_user_id=user_id,
+        )
+        self._insert_shap_row(db_txn, private_with_shap, feature_name="private_feat")
+
+        with patch("api.routers.models._engine", self._fake_engine(db_txn)):
+            with pytest.raises(HTTPException) as exc_info:
+                _feature_importance_db(self.MODEL_NAME, self.TICKER, self.METHOD)
+
+        assert exc_info.value.status_code == 404

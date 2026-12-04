@@ -15,6 +15,16 @@ function formatValue(v: unknown): string {
   return String(v);
 }
 
+// "min_child_weight" -> "Min Child Weight" — fallback legible cuando falta
+// la traducción en hyperparamDefs (p.ej. modelo/param sin poblar todavía).
+function formatKeyFallback(key: string): string {
+  return key
+    .split("_")
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
 export function HyperparamsBlock({ modelName, params }: Props) {
   const t = useTranslations("modelos");
   const tDefs = useTranslations("hyperparamDefs");
@@ -29,18 +39,10 @@ export function HyperparamsBlock({ modelName, params }: Props) {
       ) : (
         <dl className="space-y-2 text-sm">
           {Object.entries(params).map(([key, value]) => {
-            let label: string = key;
-            let desc: string | null = null;
-            try {
-              label = tDefs(`${modelName}.${key}.label`);
-            } catch {
-              // key not in translations — keep raw key
-            }
-            try {
-              desc = tDefs(`${modelName}.${key}.desc`);
-            } catch {
-              // no description available
-            }
+            const labelKey = `${modelName}.${key}.label`;
+            const descKey = `${modelName}.${key}.desc`;
+            const label = tDefs.has(labelKey) ? tDefs(labelKey) : formatKeyFallback(key);
+            const desc = tDefs.has(descKey) ? tDefs(descKey) : null;
             return (
               <div key={key} className="space-y-0.5">
                 <div className="flex justify-between gap-3">

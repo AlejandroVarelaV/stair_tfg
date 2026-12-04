@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date
 from typing import Any, Dict, FrozenSet, Iterator, List, Optional, Tuple, Union, TYPE_CHECKING
 
 import numpy as np
@@ -75,6 +75,39 @@ except Exception:
 # ── Constantes ───────────────────────────────────────────────────────────────
 TRANSACTION_COST_RATE = 0.0001   # 0.01% bid-ask spread por operación
 TRADING_DAYS_PER_YEAR = 252
+
+# B9: umbral de "acciones ~0" al abrir una posición (sizing_fraction=0.0,
+# p.ej. Kelly f*<=0, o cash disponible ~0€) -- ver step()::_GHOST_POSITION.
+# Por debajo de este número de acciones, la posición no tiene exposición
+# económica real y no se marca como abierta.
+_GHOST_POSITION_EPSILON_SHARES = 1e-9
+
+# B8: días de cotización que cubre un período de la granularidad del
+# modelo -- usado para convertir el retorno predicho (a horizonte h
+# períodos) a un retorno diario equivalente antes de calcular Kelly
+# continuo (ver step()::_predicted_return_for_kelly). Aproximación lineal
+# estándar (return_diario ≈ return_horizonte / días_cubiertos), no
+# compuesta -- suficiente para el propósito de Kelly (orden de magnitud
+# del sizing, no un pricing exacto).
+_DAYS_PER_PERIOD: Dict[str, int] = {
+    "daily":   1,
+    "weekly":  5,
+    "monthly": 21,
+}
+
+
+def _net_sell_price(price: float, transaction_cost_rate: float) -> float:
+    """
+    Precio neto de venta para base imponible (posiciones LONG): descuenta el
+    coste de transacción del precio de mercado, igual que el cash real de la
+    venta (close_value - cost == shares * _net_sell_price(price, rate)).
+
+    Única fuente de verdad para este cálculo — usarlo tanto en el cierre
+    normal (step()) como en la liquidación forzada (finalize()) evita que
+    ambos caminos vuelvan a divergir (motivo del bug corregido: finalize()
+    calculaba la base imponible con el precio crudo, sin este descuento).
+    """
+    return price - price * transaction_cost_rate
 
 
 # ── Tipos de estrategia ───────────────────────────────────────────────────────
@@ -138,25 +171,42 @@ class PeriodicContributionSchedule:
     tranches: List[ContributionTranche]
 
 
-def _first_business_day_of_month(year: int, month: int) -> date:
+def _first_trading_day_by_month(index: pd.DatetimeIndex) -> Dict[Tuple[int, int], date]:
     """
-    Devuelve el primer día hábil (lunes–viernes) del mes, excluyendo
-    el 1 de enero (festivo bursátil universal).
+    B3: mapea cada (año, mes) presente en `index` al primer día de
+    COTIZACIÓN REAL de ese mes, leído de la propia serie de precios --
+    nunca del calendario civil (lunes-viernes).
+
+    Antes, _is_contribution_date calculaba el "primer día hábil" contando
+    solo fines de semana (y el 1 de enero), sin conocer los festivos
+    bursátiles reales (Labor Day, Thanksgiving, Juneteenth, ...). Si ese
+    día calculado no existía en `prices.index` (p.ej. el lunes de Labor
+    Day), la comparación `current_date == first_bday` nunca se cumplía
+    para ningún día del mes -- la aportación de ese mes desaparecía en
+    silencio en vez de caer en el siguiente día de cotización real.
+
+    Se calcula una sola vez por backtest (antes del bucle principal en
+    run_backtest) a partir de `prices.index`, que es la única fuente de
+    verdad sobre qué días cotizó el activo.
     """
-    d = date(year, month, 1)
-    while d.weekday() >= 5 or (d.month == 1 and d.day == 1):
-        d += timedelta(days=1)
-    return d
+    result: Dict[Tuple[int, int], date] = {}
+    for ts in index:
+        d = ts.date() if hasattr(ts, "date") else date.fromisoformat(str(ts)[:10])
+        key = (d.year, d.month)
+        if key not in result:
+            result[key] = d
+    return result
 
 
 def _is_contribution_date(
-    current_date: date,
-    frequency:    str,
-    start_date:   date,
+    current_date:           date,
+    frequency:               str,
+    start_date:              date,
+    trading_days_by_month:   Dict[Tuple[int, int], date],
 ) -> bool:
     """
-    Devuelve True si current_date es el primer día hábil del período
-    de aportación y es >= start_date.
+    Devuelve True si current_date es el primer día de cotización REAL del
+    período de aportación (ver _first_trading_day_by_month) y es >= start_date.
 
     Frecuencias soportadas: monthly, quarterly, four_monthly,
     biannual, annual, none.
@@ -166,8 +216,8 @@ def _is_contribution_date(
     months = _CONTRIBUTION_MONTHS.get(frequency, frozenset())
     if months is not None and len(months) == 0:
         return False  # frequency == "none"
-    first_bday = _first_business_day_of_month(current_date.year, current_date.month)
-    if current_date != first_bday:
+    first_trading_day = trading_days_by_month.get((current_date.year, current_date.month))
+    if first_trading_day is None or current_date != first_trading_day:
         return False
     if months is None:
         return True   # monthly — todos los meses
@@ -357,6 +407,8 @@ class BacktestEngine:
         transaction_cost_rate: float = TRANSACTION_COST_RATE,
         ticker: str = "SPY",
         cost_model: TransactionCostModel = DEFAULT_COST_MODEL,
+        granularity: str = "daily",
+        horizon: int = 1,
     ) -> None:
         self.strategy              = strategy
         self.initial_capital       = initial_capital
@@ -367,6 +419,12 @@ class BacktestEngine:
         self.long_sizing_fraction  = long_sizing_fraction
         self.short_sizing_fraction = short_sizing_fraction
         self.ticker                = ticker
+        # B8: granularidad/horizonte del modelo que genera predicted_return
+        # -- necesarios para convertir la predicción (retorno a horizonte h
+        # períodos) a un retorno diario equivalente antes de Kelly continuo,
+        # que divide entre la varianza DIARIA de _asset_volatility.
+        self.granularity            = granularity
+        self.horizon                = max(1, int(horizon))
         # Si se pasa un cost_model, su tasa total sobreescribe transaction_cost_rate
         if cost_model is not None:
             self._cost_model       = cost_model
@@ -394,14 +452,20 @@ class BacktestEngine:
         self._steps:           List[StepResult] = []
         self._daily_returns:   List[float] = []
         self._realized_gains:  List[float] = []
-        self._deferred_released: List[float] = []
         self._total_costs:     float  = 0.0
         self._n_trades:        int    = 0
         self._n_long:          int    = 0
         self._n_short:         int    = 0
         self._n_close:         int    = 0
         self._wash_tracker:    WashSaleTracker = WashSaleTracker()
-        self._last_buy_date:   Optional[date]  = None
+        # B5b: eventos de pérdida LONG (fecha, pérdida bruta, lot_ids
+        # vendidos en la operación) pendientes de resolver contra la regla
+        # anti-lavado en finalize(), con el registro COMPLETO de compras
+        # ya conocido (ver WashSaleTracker.check_wash_sale, modo completo).
+        # Sustituye al antiguo check_wash_sale() síncrono en cada venta,
+        # que solo podía mirar hacia atrás y confundía la única compra de
+        # un lote consigo misma al venderlo (bug del hueco de 28.046,15€).
+        self._loss_events:     List[Tuple[date, float, List[int]]] = []
         self._hist_returns:    List[float] = []  # para Kelly adaptativo
         self._prev_equity:     float = initial_capital
         self._first_trade_date: Optional[pd.Timestamp] = None  # para benchmark justo
@@ -414,7 +478,6 @@ class BacktestEngine:
         # ── Retiradas periódicas ──────────────────────────────────────────
         self._total_withdrawn:              float = 0.0
         self._withdrawal_gains:             List[float] = []
-        self._withdrawal_deferred_released: List[float] = []
         self._events_rich:                  List[Dict[str, Any]] = []
 
         # ── Corrección 2: advertencia Kelly in-sample ─────────────────────
@@ -454,7 +517,6 @@ class BacktestEngine:
         self._steps            = []
         self._daily_returns    = []
         self._realized_gains   = []
-        self._deferred_released = []
         self._total_costs      = 0.0
         self._total_commission = 0.0
         self._total_slippage   = 0.0
@@ -463,7 +525,7 @@ class BacktestEngine:
         self._n_short          = 0
         self._n_close          = 0
         self._wash_tracker     = WashSaleTracker()
-        self._last_buy_date    = None
+        self._loss_events      = []
         self._hist_returns     = []
         self._prev_equity      = self.initial_capital
         self._first_trade_date    = None
@@ -473,7 +535,6 @@ class BacktestEngine:
         self._contribution_events           = []
         self._total_withdrawn               = 0.0
         self._withdrawal_gains              = []
-        self._withdrawal_deferred_released  = []
         self._events_rich                   = []
         logger.info(
             "BacktestEngine reiniciado: capital=%.2f€, ticker=%s, %d precios",
@@ -551,8 +612,43 @@ class BacktestEngine:
                         if self._first_trade_date is None:
                             self._first_trade_date = pd.Timestamp(event_date)
                     event["shares"] = round(shares_bought, 6)
+            elif self._position == Signal.LONG and price > 0:
+                # B10: ModelSignal con posición LARGA ya abierta -- reinvertir
+                # la aportación aplicando el sizing_fraction VIGENTE (el
+                # mismo que usó el motor al abrir/mantener la posición,
+                # leído del último StepResult, que process_contribution_event
+                # siempre se llama DESPUÉS de step() del mismo día). Antes,
+                # toda aportación con LONG abierto se acumulaba íntegra en
+                # cash y quedaba fuera de mercado mientras la posición
+                # seguía abierta -- el motor solo re-dimensiona al ABRIR una
+                # posición, nunca mientras se mantiene la misma señal, así
+                # que sin este reinvertido el cash ocioso solo podía crecer
+                # (diagnóstico: ~18% del equity en promedio en una racha
+                # LONG larga con aportaciones mensuales, ver diagnóstico
+                # previo a este fix). Con SHORT o FLAT no hay una posición
+                # LARGA que "engordar" -- se mantiene en cash, igual que
+                # antes.
+                sizing_fraction = (
+                    self._steps[-1].sizing_fraction if self._steps else 1.0
+                )
+                amount_to_invest = amount * sizing_fraction
+                amount_to_cash   = amount - amount_to_invest
+                if amount_to_invest > 0:
+                    cost          = self._apply_cost(amount_to_invest)
+                    net_amount    = amount_to_invest - cost
+                    shares_bought = net_amount / price
+                    cost_per_share = price * (1 + self.transaction_cost_rate)
+                    self._shares  += shares_bought
+                    self._wash_tracker.open_lot(
+                        buy_date=event_date,
+                        shares=shares_bought,
+                        cost_per_share=cost_per_share,
+                    )
+                    event["shares"] = round(shares_bought, 6)
+                self._cash += amount_to_cash
             else:
-                # ModelSignal: añadir al efectivo; la estrategia decide cuándo comprar
+                # SHORT o FLAT: añadir al efectivo; la estrategia decide
+                # cuándo abrir posición con él.
                 self._cash += amount
 
             # Ajustar prev_equity para que el retorno del día siguiente
@@ -571,26 +667,24 @@ class BacktestEngine:
 
                 cost = self._apply_cost(shares_to_sell * price)
 
-                gain_raw, def_rel, _ = self._wash_tracker.close_lots_fifo(
+                gain_raw, _def_rel, consumed_lot_ids = self._wash_tracker.close_lots_fifo(
                     sell_date=event_date,
                     shares_to_sell=shares_to_sell,
                     sell_price_per_share=price * (1 - self.transaction_cost_rate),
                 )
-
+                # B5b: la clasificación anti-lavado (¿hubo recompra
+                # genuina, excluyendo el propio lote vendido?) se resuelve
+                # en finalize(), con el registro completo de compras ya
+                # conocido -- ver self._loss_events y WashSaleTracker.
+                # check_wash_sale (modo completo).
                 if gain_raw < 0:
-                    _, wash_def = self._wash_tracker.check_wash_sale(
-                        sell_date=event_date,
-                        sell_loss=gain_raw,
-                        last_buy_date=self._last_buy_date,
-                    )
-                    net_gain = gain_raw + wash_def
-                else:
-                    net_gain = gain_raw
+                    self._loss_events.append((event_date, gain_raw, consumed_lot_ids))
 
                 # Ganancias de retirada en lista separada (no mezclar con
-                # _realized_gains que está alineado 1:1 con _steps)
-                self._withdrawal_gains.append(net_gain)
-                self._withdrawal_deferred_released.append(def_rel)
+                # _realized_gains que está alineado 1:1 con _steps). Valor
+                # BRUTO -- el ajuste anti-lavado, si aplica, se resuelve en
+                # finalize() (ver arriba).
+                self._withdrawal_gains.append(gain_raw)
 
                 proceeds       = actual_amount - cost
                 self._cash    += proceeds
@@ -620,6 +714,23 @@ class BacktestEngine:
 
         self._events_rich.append(event)
         return event
+
+    def _asset_volatility(self, t: int, window: int = 21) -> Optional[float]:
+        """
+        Desviación típica de los retornos simples del ACTIVO (self._prices)
+        en los últimos `window` períodos hasta t (inclusive).
+
+        A diferencia de _hist_returns (retorno de la cartera simulada, que es
+        0 si no hay posición abierta), esta serie existe desde el primer día
+        con independencia de si la cartera ha invertido — evita el lock de
+        Kelly a fracción 0 permanente. Sin lookahead: solo usa precios <= t.
+        """
+        start = max(0, t - window)
+        window_prices = self._prices.iloc[start : t + 1]
+        asset_returns = window_prices.pct_change().dropna()
+        if len(asset_returns) < 5:
+            return None
+        return float(np.std(asset_returns.to_numpy()))
 
     def step(
         self,
@@ -665,12 +776,42 @@ class BacktestEngine:
                 np.array(self._hist_returns[-60:])  # últimas 60 obs para adaptativo
             )
 
+        # Kelly continuo necesita la volatilidad del ACTIVO, no de la cartera:
+        # _hist_returns es el retorno de la propia cartera simulada, que vale
+        # 0 mientras no haya posición abierta (equity=cash constante). Usarlo
+        # como sigma crea un lock irreversible (sin posición → vol=0 → f*=0 →
+        # sin posición para siempre). Los retornos del precio (self._prices)
+        # existen desde el día 1 con independencia del estado de la cartera.
+        # B4: dirección de la operación para Kelly continuo -- sin esto,
+        # f*=predicted_return/volatility² sale siempre negativo para SHORT
+        # (predicted_return<0 es la única condición bajo la que
+        # ModelSignalStrategy emite SHORT) y compute_fraction lo capa a 0.0,
+        # abriendo un corto de tamaño económico cero. Ver sizing.py::_kelly_fraction.
+        direction = -1 if signal == Signal.SHORT else 1
+
+        # B8: unidades coherentes -- predicted_return es un retorno a
+        # horizonte self.horizon períodos de self.granularity (p.ej. 1
+        # semana, 3 meses), mientras que _asset_volatility(t) es SIEMPRE una
+        # desviación típica de retornos DIARIOS (self._prices es la serie de
+        # cierres diaria). Dividir directamente un retorno semanal/mensual
+        # entre una varianza diaria infla f* sin sentido económico. Se
+        # convierte predicted_return a un retorno diario equivalente
+        # (aproximación lineal: return_horizonte / días_cubiertos) SOLO para
+        # este cálculo -- la señal de la estrategia (ModelSignalStrategy,
+        # calibrada contra el retorno del modelo tal cual) y el StepResult
+        # reportado siguen usando predicted_return sin convertir.
+        kelly_predicted_return = predicted_return
+        if predicted_return is not None:
+            days_covered = self.horizon * _DAYS_PER_PERIOD.get(self.granularity, 1)
+            kelly_predicted_return = predicted_return / days_covered
+
         sizing_fraction = compute_fraction(
             self.sizing_method,
             fixed_fraction=self.fixed_fraction,
             kelly_half=self.kelly_half,
-            predicted_return=predicted_return,
-            volatility=float(np.std(self._hist_returns[-21:])) if len(self._hist_returns) >= 5 else None,
+            predicted_return=kelly_predicted_return,
+            volatility=self._asset_volatility(t),
+            direction=direction,
             **kelly_params,
         )
 
@@ -684,7 +825,6 @@ class BacktestEngine:
         trade_executed = False
         transaction_cost = 0.0
         realized_gain = 0.0
-        deferred_released = 0.0
 
         if signal != Signal.FLAT and int(signal) != self._position:
             # Hay cambio de posición → ejecutar operación
@@ -700,22 +840,18 @@ class BacktestEngine:
                 if self._position == Signal.LONG:
                     # Venta de largo
                     sell_proceeds = close_value - cost
-                    gain_raw, def_rel, _ = self._wash_tracker.close_lots_fifo(
+                    gain_raw, _def_rel, consumed_lot_ids = self._wash_tracker.close_lots_fifo(
                         sell_date=step_date,
                         shares_to_sell=self._shares,
-                        sell_price_per_share=price - price * self.transaction_cost_rate,
+                        sell_price_per_share=_net_sell_price(price, self.transaction_cost_rate),
                     )
-                    # Verificar anti-lavado
+                    # B5b: valor BRUTO -- la clasificación anti-lavado
+                    # (recompra genuina, excluyendo este mismo lote) se
+                    # resuelve en finalize() con el registro completo de
+                    # compras, no aquí de forma síncrona (ver _loss_events).
+                    realized_gain += gain_raw
                     if gain_raw < 0:
-                        _, wash_deferred = self._wash_tracker.check_wash_sale(
-                            sell_date=step_date,
-                            sell_loss=gain_raw,
-                            last_buy_date=self._last_buy_date,
-                        )
-                        realized_gain += (gain_raw + wash_deferred)
-                    else:
-                        realized_gain += gain_raw
-                    deferred_released += def_rel
+                        self._loss_events.append((step_date, gain_raw, consumed_lot_ids))
                     self._cash += sell_proceeds
 
                 elif self._position == Signal.SHORT:
@@ -745,34 +881,55 @@ class BacktestEngine:
                 buy_cost = self._apply_cost(capital_to_invest)
                 transaction_cost += buy_cost
                 shares_bought = (capital_to_invest - buy_cost) / price
-                cost_per_share = price * (1 + self.transaction_cost_rate)
-                self._shares = shares_bought
-                self._cash -= capital_to_invest
-                self._last_buy_date = step_date
-                self._wash_tracker.open_lot(
-                    buy_date=step_date,
-                    shares=shares_bought,
-                    cost_per_share=cost_per_share,
-                )
-                self._n_long += 1
-                self._position = Signal.LONG
-                # ── C6: registrar fecha del primer trade para benchmark justo
-                if self._first_trade_date is None:
-                    self._first_trade_date = pd.Timestamp(step_date)
+                if abs(shares_bought) < _GHOST_POSITION_EPSILON_SHARES:
+                    # B9: posición fantasma -- sizing_fraction=0.0 o cash~0€
+                    # dejan shares_bought~0. No marcar como abierta: si se
+                    # registrara self._position=LONG con shares=0, el motor
+                    # solo re-dimensiona al ABRIR una posición (no mientras
+                    # se mantiene la misma señal, ver comentario más abajo
+                    # en _asset_volatility/kelly), así que la posición
+                    # quedaría con exposición cero congelada indefinidamente.
+                    # Se queda FLAT para que el siguiente step() reintente
+                    # con cash/sizing_fraction ya actualizados.
+                    signal = Signal.FLAT
+                    self._position = 0
+                    trade_executed = False
+                    self._n_trades -= 1  # revertir el incremento anterior
+                else:
+                    cost_per_share = price * (1 + self.transaction_cost_rate)
+                    self._shares = shares_bought
+                    self._cash -= capital_to_invest
+                    self._wash_tracker.open_lot(
+                        buy_date=step_date,
+                        shares=shares_bought,
+                        cost_per_share=cost_per_share,
+                    )
+                    self._n_long += 1
+                    self._position = Signal.LONG
+                    # ── C6: registrar fecha del primer trade para benchmark justo
+                    if self._first_trade_date is None:
+                        self._first_trade_date = pd.Timestamp(step_date)
 
             elif signal == Signal.SHORT:
                 short_cost = self._apply_cost(capital_to_invest)
                 transaction_cost += short_cost
                 shares_shorted = (capital_to_invest - short_cost) / price
-                # Para cortos: shares negativo, cash aumenta (recibimos el valor)
-                self._shares = -shares_shorted
-                self._cash += (capital_to_invest - short_cost)
-                self._short_entry_price = price  # B5
-                self._n_short += 1
-                self._position = Signal.SHORT
-                # B8: registrar primer trade aunque sea corto
-                if self._first_trade_date is None:
-                    self._first_trade_date = pd.Timestamp(step_date)
+                if abs(shares_shorted) < _GHOST_POSITION_EPSILON_SHARES:
+                    # B9: mismo caso que LONG arriba, aplicado al corto.
+                    signal = Signal.FLAT
+                    self._position = 0
+                    trade_executed = False
+                    self._n_trades -= 1  # revertir el incremento anterior
+                else:
+                    # Para cortos: shares negativo, cash aumenta (recibimos el valor)
+                    self._shares = -shares_shorted
+                    self._cash += (capital_to_invest - short_cost)
+                    self._short_entry_price = price  # B5
+                    self._n_short += 1
+                    self._position = Signal.SHORT
+                    # B8: registrar primer trade aunque sea corto
+                    if self._first_trade_date is None:
+                        self._first_trade_date = pd.Timestamp(step_date)
 
         elif signal == Signal.FLAT and self._position != 0:
             # Señal plana → cerrar posición
@@ -784,21 +941,17 @@ class BacktestEngine:
             transaction_cost += cost
 
             if self._position == Signal.LONG:
-                gain_raw, def_rel, _ = self._wash_tracker.close_lots_fifo(
+                gain_raw, _def_rel, consumed_lot_ids = self._wash_tracker.close_lots_fifo(
                     sell_date=step_date,
                     shares_to_sell=self._shares,
-                    sell_price_per_share=price - price * self.transaction_cost_rate,
+                    sell_price_per_share=_net_sell_price(price, self.transaction_cost_rate),
                 )
+                # B5b: ver comentario equivalente más arriba (cierre por
+                # cambio de posición) -- valor bruto, clasificación
+                # anti-lavado resuelta en finalize().
+                realized_gain += gain_raw
                 if gain_raw < 0:
-                    _, wash_deferred = self._wash_tracker.check_wash_sale(
-                        sell_date=step_date,
-                        sell_loss=gain_raw,
-                        last_buy_date=self._last_buy_date,
-                    )
-                    realized_gain += (gain_raw + wash_deferred)
-                else:
-                    realized_gain += gain_raw
-                deferred_released += def_rel
+                    self._loss_events.append((step_date, gain_raw, consumed_lot_ids))
                 self._cash += close_value - cost
             elif self._position == Signal.SHORT:
                 self._cash -= abs(self._shares) * price + cost
@@ -830,7 +983,6 @@ class BacktestEngine:
 
         # ── Registrar resultados ──────────────────────────────────────────
         self._realized_gains.append(realized_gain)
-        self._deferred_released.append(deferred_released)
         self._equity_history.append(equity)
 
         daily_return = (equity / self._prev_equity - 1) if self._prev_equity > 0 else 0.0
@@ -878,8 +1030,16 @@ class BacktestEngine:
                                unrealized_pnl y NO se incluye en impuestos
                                (correcto para modo forward donde el precio
                                final es sintético).
-            granularity:       'daily' | 'weekly' | 'monthly'. Afecta al
-                               cálculo del Sharpe y el Calmar Ratio.
+            granularity:       'daily' | 'weekly' | 'monthly'. B1: YA NO
+                               afecta al cálculo de Sharpe/Calmar/retorno
+                               anualizado -- esos siempre usan periods_per_year
+                               =252 porque la curva de equity real es diaria
+                               (ver comentario junto a compute_all_metrics
+                               más abajo). Se conserva como parámetro solo
+                               por compatibilidad de firma con los llamadores
+                               existentes (p.ej. api/routers/backtest.py, que
+                               sigue necesitando `granularity` para resamplear
+                               features/predicciones antes de llegar aquí).
 
         Returns:
             BacktestResult con todas las métricas.
@@ -898,13 +1058,23 @@ class BacktestEngine:
                 close_value = abs(self._shares) * last_price
                 cost = self._apply_cost(close_value)
                 if self._position == Signal.LONG:
-                    gain_raw, def_rel, _ = self._wash_tracker.close_lots_fifo(
+                    # FIX: la base imponible debe descontar el coste de venta,
+                    # igual que el cierre normal en step() (_net_sell_price) —
+                    # antes usaba last_price crudo y sobreestimaba la ganancia
+                    # fiscal en, aproximadamente, el coste de la venta forzada.
+                    # El cash real (más abajo, close_value - cost) ya era correcto.
+                    gain_raw, _def_rel, consumed_lot_ids = self._wash_tracker.close_lots_fifo(
                         sell_date=last_date,
                         shares_to_sell=self._shares,
-                        sell_price_per_share=last_price,
+                        sell_price_per_share=_net_sell_price(last_price, self.transaction_cost_rate),
                     )
                     self._realized_gains.append(gain_raw)
-                    self._deferred_released.append(def_rel)
+                    # B5b: la liquidación forzada al final del backtest
+                    # tampoco comprobaba nunca la regla anti-lavado (gap
+                    # adicional detectado en el diagnóstico) -- ahora
+                    # alimenta el mismo _loss_events resuelto en finalize().
+                    if gain_raw < 0:
+                        self._loss_events.append((last_date, gain_raw, consumed_lot_ids))
                     self._cash += close_value - cost
                 elif self._position == Signal.SHORT:
                     self._cash -= abs(self._shares) * last_price + cost
@@ -917,7 +1087,6 @@ class BacktestEngine:
                     else:
                         short_gain = 0.0
                     self._realized_gains.append(short_gain)
-                    self._deferred_released.append(0.0)
                 # Actualizar equity del último step para reflejar el cierre
                 final_equity = max(self._cash, 0.0)
                 if self._equity_history:
@@ -995,20 +1164,71 @@ class BacktestEngine:
             index=[s.date for s in self._steps],
         )
 
+        # B1: compute_all_metrics SIEMPRE se llama con granularity="daily"
+        # (periods_per_year=252), sea cual sea el `granularity` recibido por
+        # finalize(). equity_curve y daily_ret_series se construyen arriba a
+        # partir de un StepResult por cada fila de `prices` (ver reset()/
+        # step()), y `prices` son siempre precios de cierre DIARIOS (ver
+        # api/routers/backtest.py::_load_prices, que ignora `granularity` al
+        # cargar de market_features) -- independientemente de la estrategia
+        # o del modelo usado. `granularity` solo gobierna el resample de
+        # features y predicciones aguas arriba, en _load_model_predictions,
+        # nunca la frecuencia real de la curva de equity. Pasar el
+        # `granularity` del request aquí (como se hacía antes) usaba
+        # sqrt(52) o sqrt(12) en vez de sqrt(252) sobre una serie que en
+        # realidad tiene ~252 observaciones/año, deflactando Sharpe/Calmar/
+        # annualized_return de forma artificial para cualquier backtest de
+        # un modelo weekly/monthly. Ver metrics.py:sharpe_ratio docstring.
         metrics = compute_all_metrics(
             equity_curve=equity_curve,
             daily_returns=daily_ret_series,
             benchmark_equity=benchmark_equity,
             initial_capital=self.initial_capital,
-            granularity=granularity,
+            granularity="daily",
             first_trade_date=self._first_trade_date,
             total_contributed=self._total_contributed,
         )
 
+        # ── B5b/c: regla anti-lavado, pasada completa ──────────────────────
+        # self._realized_gains/_withdrawal_gains ya son valores BRUTOS (ver
+        # step()/process_contribution_event()/liquidación forzada arriba):
+        # ya no se difiere nada de forma síncrona durante el recorrido. Aquí,
+        # con el registro COMPLETO de compras del backtest ya conocido
+        # (self._wash_tracker.purchase_log), se resuelve cada pérdida
+        # pendiente en self._loss_events contra la regla anti-lavado real
+        # (excluyendo el lote que se vende, mirando ±WASH_SALE_DAYS días --
+        # ver WashSaleTracker.check_wash_sale, modo completo). El importe
+        # que resulte diferido se confirma inmediatamente como computable
+        # vía expire_pending_losses() (B5c: antes nunca se llamaba desde el
+        # motor, así que una pérdida diferida sin lote que la absorbiera
+        # quedaba excluida del cómputo fiscal para siempre -- la causa
+        # confirmada del hueco de 28.046,15€ entre net_gain_before_tax y
+        # final_capital-aportado, ver AUDITORIA_B5.md). Los dos importes son
+        # iguales por construcción (nada más puede absorber la pérdida entre
+        # el momento en que se marca diferida y el cierre del backtest), así
+        # que el ajuste neto sobre self._realized_gains/_withdrawal_gains es
+        # 0 -- se calculan igualmente, de forma explícita, para dejar
+        # constancia auditable de qué operaciones activaron la regla (los
+        # importes se exponen en tax_summary como diagnóstico) en vez de
+        # depender de una cancelación aritmética implícita.
+        wash_sale_deferred_eur = 0.0
+        wash_sale_flagged_dates: List[str] = []
+        for loss_date, loss_amount, consumed_lot_ids in self._loss_events:
+            _, deferred = self._wash_tracker.check_wash_sale(
+                sell_date=loss_date, sell_loss=loss_amount,
+                excluded_lot_ids=consumed_lot_ids,
+            )
+            if deferred > 0:
+                wash_sale_deferred_eur += deferred
+                wash_sale_flagged_dates.append(loss_date.isoformat())
+
+        finalize_date = self._steps[-1].date if self._steps else date.today()
+        wash_sale_confirmed_eur = self._wash_tracker.expire_pending_losses(as_of_date=finalize_date)
+
         # ── Cálculo fiscal ────────────────────────────────────────────────
         # Combinar ganancias de la estrategia + ganancias de retiradas
-        strategy_pnl   = [g + r for g, r in zip(self._realized_gains, self._deferred_released)]
-        withdrawal_pnl = [g + r for g, r in zip(self._withdrawal_gains, self._withdrawal_deferred_released)]
+        strategy_pnl   = list(self._realized_gains)
+        withdrawal_pnl = list(self._withdrawal_gains)
         all_pnl        = strategy_pnl + withdrawal_pnl
 
         tax_from_withdrawals = 0.0
@@ -1035,11 +1255,12 @@ class BacktestEngine:
                 tax_from_withdrawals = _wd_tr["tax_due"]
         else:
             tax_summary = compute_tax_summary(
-                realized_gains=self._realized_gains + self._withdrawal_gains,
-                deferred_losses_released=(
-                    self._deferred_released + self._withdrawal_deferred_released
-                ),
+                realized_gains=all_pnl,
+                deferred_losses_released=[],
             )
+        tax_summary["wash_sale_deferred_eur"]  = round(wash_sale_deferred_eur, 2)
+        tax_summary["wash_sale_confirmed_eur"] = round(wash_sale_confirmed_eur, 2)
+        tax_summary["wash_sale_flagged_dates"] = wash_sale_flagged_dates
         # Ajustar equity final por impuestos
         final_after_tax = equity_curve.iloc[-1] - tax_summary.get("tax_due_eur", 0.0)
         tax_summary["final_equity_after_tax"] = round(final_after_tax, 2)
@@ -1144,6 +1365,7 @@ def run_backtest(
     ticker: str = "SPY",
     force_liquidation: bool = True,
     granularity: str = "daily",
+    horizon: int = 1,
     periodic_contribution:  Optional[PeriodicContribution]         = None,
     contribution_schedule:  Optional[PeriodicContributionSchedule] = None,
     tax_regime: Optional[TaxRegime] = None,
@@ -1185,8 +1407,16 @@ def run_backtest(
         transaction_cost_rate=transaction_cost_rate,
         cost_model=cost_model,
         ticker=ticker,
+        granularity=granularity,
+        horizon=horizon,
     )
     engine.reset(prices)
+
+    # B3: primer día de cotización real de cada (año, mes), calculado una
+    # sola vez a partir de `prices.index` — ver _first_trading_day_by_month.
+    # _is_contribution_date compara contra este calendario real, no contra
+    # el calendario civil, en las dos rutas de abajo (legacy y tramos).
+    trading_days_by_month = _first_trading_day_by_month(prices.index)
 
     contrib_start: Optional[date] = None
     if periodic_contribution is not None:
@@ -1214,8 +1444,16 @@ def run_backtest(
         price_t  = float(prices.iloc[t])
 
         # ── Aportación legacy (antes del step, solo cash, sin compra forzada) ──
-        if periodic_contribution is not None and contrib_start is not None:
-            if _is_contribution_date(dt, periodic_contribution.frequency, contrib_start):
+        # B3b: el primer día del backtest (t=0) nunca aporta -- ese primer
+        # flujo de caja ya es initial_capital, no una aportación periódica
+        # adicional. Sin este guard, cuando contrib_start coincide con el
+        # primer día de cotización real de la serie (caso por defecto, sin
+        # start_date explícito), _is_contribution_date dispara en t=0 y el
+        # backtest cuenta una aportación de más el primer día.
+        if periodic_contribution is not None and contrib_start is not None and t > 0:
+            if _is_contribution_date(
+                dt, periodic_contribution.frequency, contrib_start, trading_days_by_month
+            ):
                 engine.add_contribution(dt, periodic_contribution.amount)
 
         # Usar last_pred_ret como fallback cuando no llega predicción nueva.
@@ -1245,7 +1483,9 @@ def run_backtest(
 
         # ── Aportaciones/retiradas con tramos (después del step para
         #    acceder al precio y poder hacer compras/ventas forzadas) ──────
-        if contribution_schedule is not None and contribution_schedule.tranches:
+        # B3b: mismo guard que la ruta legacy -- el primer día (t=0) nunca
+        # aporta, ese flujo ya es initial_capital.
+        if t > 0 and contribution_schedule is not None and contribution_schedule.tranches:
             active = _get_active_tranche(
                 contribution_schedule.tranches, dt, schedule_event_count
             )
@@ -1269,7 +1509,9 @@ def run_backtest(
                         else date.fromisoformat(str(prices.index[0])[:10])
                     )
 
-                if _is_contribution_date(dt, active.frequency, tranche_start):
+                if _is_contribution_date(
+                    dt, active.frequency, tranche_start, trading_days_by_month
+                ):
                     engine.process_contribution_event(dt, active.amount, price_t)
                     schedule_event_count += 1
 

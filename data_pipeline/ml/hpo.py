@@ -302,6 +302,9 @@ def optimize_hyperparams(
           "_hpo_dsr"  : Deflated Sharpe Ratio del estudio (float o None).
           "_hpo_sr"   : Sharpe del mejor trial (in-sample del estudio).
           "_hpo_n_trials" : Número de trials completados.
+          "_hpo_sr_std", "_hpo_skew", "_hpo_kurt", "_hpo_t_obs" : inputs
+            agregados del DSR (dsr_inputs, migración 036) — solo
+            presentes si "_hpo_dsr" no es None (>=2 trials válidos).
         Si el modelo no está soportado o hay datos insuficientes, devuelve
         dict vacío.
     """
@@ -328,7 +331,7 @@ def optimize_hyperparams(
 
     from sklearn.model_selection import TimeSeriesSplit  # noqa: PLC0415
     from data_pipeline.ml.metrics_sharpe import sharpe_from_predictions  # noqa: PLC0415
-    from data_pipeline.ml.metrics_sharpe import deflated_sharpe_ratio  # noqa: PLC0415
+    from data_pipeline.ml.metrics_sharpe import dsr_from_annualized  # noqa: PLC0415
 
     is_linear  = model_name in ("ridge", "lasso")
     is_network = model_name in _NETWORK_MODELS
@@ -507,18 +510,26 @@ def optimize_hyperparams(
         skew = float(best_trial.user_attrs.get("returns_skew", 0.0))
         kurt = float(best_trial.user_attrs.get("returns_kurt", 3.0))
         t_obs = int(best_trial.user_attrs.get("n_val_observations", max(n // 4, 30)))
-        if sr_std > 0 and t_obs > 1:
-            try:
-                hpo_dsr = deflated_sharpe_ratio(
-                    sr_obs=best_value,
-                    T=t_obs,
-                    skewness=skew,
-                    kurtosis=kurt,
-                    n_trials=len(valid_trials),
-                    sr_std_across_trials=sr_std,
-                )
-            except Exception as exc:
-                logger.debug("HPO DSR cálculo fallido: %s", exc)
+        # sr_values/best_value son Sharpe ANUALIZADOS (sharpe_from_predictions) y
+        # t_obs son observaciones crudas (solapadas si horizon > 1) — la
+        # conversión a per-período + T_efectivo=T//horizon vive en el núcleo
+        # compartido dsr_from_annualized (metrics_sharpe.py), la misma lógica
+        # que usa run_optuna_study.py, para que ambos no puedan volver a
+        # divergir (bug histórico: aquí se pasaban unidades anualizadas y T
+        # crudo directamente a deflated_sharpe_ratio, saturando el DSR).
+        try:
+            hpo_dsr = dsr_from_annualized(
+                sr_obs_annualized=best_value,
+                sr_std_across_trials_annualized=sr_std,
+                skewness=skew,
+                kurtosis=kurt,
+                t_obs=t_obs,
+                horizon=horizon,
+                periods_per_year=annualization_factor / float(horizon),
+                n_trials=len(valid_trials),
+            )
+        except Exception as exc:
+            logger.debug("HPO DSR cálculo fallido: %s", exc)
 
     logger.info(
         "HPO: completado. Mejor Sharpe(in-sample)=%.4f, DSR=%.4f, n_trials=%d. "
@@ -534,6 +545,13 @@ def optimize_hyperparams(
     result["_hpo_dsr"]      = hpo_dsr
     result["_hpo_sr"]       = float(best_value)
     result["_hpo_n_trials"] = len(valid_trials)
+    # Inputs agregados del DSR (dsr_inputs, migración 036): solo se
+    # rellenan cuando hubo trials válidos suficientes (ver bloque anterior).
+    if len(valid_trials) >= 2:
+        result["_hpo_sr_std"] = sr_std
+        result["_hpo_skew"]   = skew
+        result["_hpo_kurt"]   = kurt
+        result["_hpo_t_obs"]  = t_obs
     return result
 
 

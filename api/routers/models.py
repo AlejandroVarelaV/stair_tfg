@@ -8,6 +8,7 @@ ENDPOINTS:
   GET  /api/v1/models/performance
   POST /api/v1/models/retrain
   GET  /api/v1/models/retrain/{job_id}
+  POST /api/v1/models/retrain/{job_id}/cancel
 """
 
 from __future__ import annotations
@@ -18,10 +19,11 @@ from typing import List, Optional
 
 import numpy as np
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
+from api.auth.dependencies import get_current_user, get_verified_user
 from api.schemas import (
     ModelInfo,
     ModelListResponse,
@@ -31,13 +33,19 @@ from api.schemas import (
     ModelShapImportanceResponse,
     PerformanceByPeriodResponse,
     PeriodPerformanceItem,
+    RetrainCancelResponse,
     RetrainJobResponse,
     RetrainRequest,
     RetrainStatusResponse,
     ShapFeature,
 )
 from api.training_guard import require_training_enabled
-from api.workers import create_job, get_job, run_retrain_job
+from api.jobs.queue import QueueLimitError, UnverifiedUserError, enqueue, mark_cancelled, request_cancel
+from api.jobs.queue import get_job as get_queue_job
+
+# Estados de jobs (tabla `jobs`) que ya son finales — cancelar uno de estos
+# no tiene efecto porque ya no hay nada en curso que abortar.
+_TERMINAL_JOB_STATUSES = ("done", "failed", "cancelled", "timeout")
 
 logger = logging.getLogger(__name__)
 
@@ -136,8 +144,8 @@ def model_performance(
                 {"ticker": ticker, "granularity": granularity, "horizon": horizon},
             ).fetchall()
     except Exception as exc:
-        logger.error("Error consultando model_runs para performance: %s", exc)
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        logger.error("Error consultando model_runs para performance: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Error de base de datos.") from exc
 
     items = []
     for row in rows:
@@ -216,46 +224,79 @@ def model_performance(
 )
 def retrain_model(
     request: RetrainRequest,
-    background_tasks: BackgroundTasks,
+    current_user: dict = Depends(get_verified_user),
 ) -> RetrainJobResponse:
     """
-    Lanza el reentrenamiento en un BackgroundTask de FastAPI.
+    Encola el reentrenamiento en la cola `jobs` (kind='retrain'), con
+    ownership del usuario autenticado. El worker (scripts/run_job_worker.py)
+    lo procesa fuera del proceso HTTP — ver GET /retrain/{job_id} para el estado.
 
-    El job se registra en el job_store en estado 'queued' y se devuelve
-    el job_id al cliente antes de que empiece el entrenamiento.
-    El entrenamiento real ocurre en background (mismo proceso, thread separado).
+    ticker y use_hpo se validan aquí porque handle_retrain (el consumidor)
+    no los soporta todavía: ticker siempre entrena 'SPY' (hardcodeado en
+    ambos casos del worker) y use_hpo no tiene equivalente en el worker
+    (solo hyperparams manuales o herencia de un optimize_job_id ya resuelto).
+    Aceptar esos valores sin avisar entrenaría algo distinto de lo pedido
+    en silencio.
     """
     require_training_enabled()
-    job_id = create_job(
-        model_name=request.model_name,
-        ticker=request.ticker,
-        granularity=request.granularity,
-        horizon=request.horizon,
-    )
 
-    background_tasks.add_task(
-        run_retrain_job,
-        job_id=job_id,
-        model_name=request.model_name,
-        ticker=request.ticker,
-        granularity=request.granularity,
-        horizon=request.horizon,
-        task_type=request.task_type,
-        n_splits=request.n_splits,
-        model_params=request.params,
-        db_url=DB_URL,
-        model_dir=MODEL_DIR,
-        use_hpo=request.use_hpo,
-        hpo_n_trials=request.hpo_n_trials,
-    )
+    if request.ticker != "SPY":
+        raise HTTPException(
+            status_code=422,
+            detail=f"ticker='{request.ticker}' no soportado: el worker de retrain "
+                   "solo entrena 'SPY' en esta versión.",
+        )
+    if request.use_hpo:
+        raise HTTPException(
+            status_code=422,
+            detail="use_hpo no está soportado por el retrain encolado. "
+                   "Lanza un /optimize y pasa su job_id en 'optimize_job_id' "
+                   "para heredar los hiperparámetros optimizados.",
+        )
+
+    # n_splits no lo consume handle_retrain (usa el default de
+    # train_and_evaluate) — se acepta en el schema mas no se reenvía.
+    if request.optimize_job_id is not None:
+        params = {
+            "optimize_job_id": request.optimize_job_id,
+            "model_name":      request.model_name,
+            "granularity":     request.granularity,
+            "horizon":         request.horizon,
+            "task_type":       request.task_type,
+        }
+    else:
+        params = {
+            "hyperparams":  request.params,
+            "model_name":   request.model_name,
+            "granularity":  request.granularity,
+            "horizon":      request.horizon,
+            "task_type":    request.task_type,
+        }
+
+    try:
+        job_id = enqueue(user_id=current_user["id"], kind="retrain", params=params)
+    except QueueLimitError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except UnverifiedUserError as exc:
+        # Defensa en profundidad: get_verified_user ya bloqueó esto arriba,
+        # pero enqueue() vuelve a comprobarlo dentro de su propia transacción
+        # (ver api/jobs/queue.py) para proteger también a futuros llamantes
+        # que encolen sin pasar por este endpoint.
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "email_not_verified",
+                "message": "Verifica tu email para poder lanzar esta operación.",
+            },
+        ) from exc
 
     logger.info(
-        "Reentrenamiento lanzado: job_id=%s, model=%s, ticker=%s, h=%d",
-        job_id, request.model_name, request.ticker, request.horizon,
+        "Reentrenamiento encolado: job_id=%s, model=%s, ticker=%s, h=%d, owner=%s",
+        job_id, request.model_name, request.ticker, request.horizon, current_user["id"],
     )
 
     return RetrainJobResponse(
-        job_id=job_id,
+        job_id=str(job_id),
         model_name=request.model_name,
         ticker=request.ticker,
         granularity=request.granularity,
@@ -263,7 +304,7 @@ def retrain_model(
         status="queued",
         message=(
             f"Reentrenamiento de '{request.model_name}' para {request.ticker} "
-            f"(h={request.horizon}d) lanzado. "
+            f"(h={request.horizon}d) encolado. "
             f"Consulta el estado en GET /api/v1/models/retrain/{job_id}"
         ),
     )
@@ -341,10 +382,15 @@ def _feature_importance_db(
     sql = text("""
         WITH latest_runs AS (
             SELECT DISTINCT ON (model_name, ticker)
-                id
-            FROM model_runs
-            WHERE model_name = :model_name
-              AND (:ticker IS NULL OR ticker = :ticker)
+                mr.id
+            FROM model_runs mr
+            WHERE mr.model_name = :model_name
+              AND (:ticker IS NULL OR mr.ticker = :ticker)
+              AND mr.owner_user_id IS NULL
+              AND EXISTS (
+                  SELECT 1 FROM model_shap_importance msi
+                  WHERE msi.model_run_id = mr.id AND msi.method = :method
+              )
             ORDER BY model_name, ticker, created_at DESC
         )
         SELECT
@@ -361,10 +407,15 @@ def _feature_importance_db(
     count_sql = text("""
         WITH latest_runs AS (
             SELECT DISTINCT ON (model_name, ticker)
-                id
-            FROM model_runs
-            WHERE model_name = :model_name
-              AND (:ticker IS NULL OR ticker = :ticker)
+                mr.id
+            FROM model_runs mr
+            WHERE mr.model_name = :model_name
+              AND (:ticker IS NULL OR mr.ticker = :ticker)
+              AND mr.owner_user_id IS NULL
+              AND EXISTS (
+                  SELECT 1 FROM model_shap_importance msi
+                  WHERE msi.model_run_id = mr.id AND msi.method = :method
+              )
             ORDER BY model_name, ticker, created_at DESC
         )
         SELECT COUNT(DISTINCT msi.fold_index)
@@ -379,8 +430,8 @@ def _feature_importance_db(
             rows      = conn.execute(sql,       params).fetchall()
             count_row = conn.execute(count_sql, params).fetchone()
     except Exception as exc:
-        logger.error("Error consultando model_shap_importance (%s): %s", method, exc)
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        logger.error("Error consultando model_shap_importance (%s): %s", method, exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Error de base de datos.") from exc
 
     if not rows:
         raise HTTPException(
@@ -569,8 +620,8 @@ def performance_by_period(
                 {"ticker": ticker, "granularity": granularity, "horizon": horizon},
             ).fetchall()
     except Exception as exc:
-        logger.error("Error al consultar model_performance_by_period: %s", exc)
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        logger.error("Error al consultar model_performance_by_period: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Error de base de datos.") from exc
 
     if not rows:
         raise HTTPException(
@@ -631,32 +682,139 @@ def performance_by_period(
     "/retrain/{job_id}",
     response_model=RetrainStatusResponse,
     summary="Estado de un job de reentrenamiento",
-    description="Devuelve el estado actual del job: queued | running | done | error.",
+    description="Devuelve el estado actual del job: queued | running | done | "
+                "failed | cancelled.",
     responses={404: {"description": "job_id no encontrado."}},
 )
-def retrain_status(job_id: str) -> RetrainStatusResponse:
+def retrain_status(
+    job_id: str,
+    current_user: dict = Depends(get_current_user),
+) -> RetrainStatusResponse:
     """
-    Consulta el estado de un job de reentrenamiento por su job_id.
+    Consulta el estado de un job de reentrenamiento por su job_id, leyendo
+    la tabla `jobs`. Un job_id que no es un id numérico válido, que no
+    existe, o que no pertenece al usuario autenticado, devuelve 404 (no
+    403: no revelamos si el job existe para evitar enumeración).
 
-    Cuando status='done', el campo result incluye directional_acc,
-    oos_metrics y model_path del modelo entrenado.
+    result pasa tal cual el dict que devolvió handle_retrain (model_run_id,
+    model_path, hyperparams/dsr_inherited, artifact_stored, ...) — NO tiene
+    las claves directional_acc/oos_metrics que documentaba esta respuesta
+    antes; el frontend que las lea directamente de result necesita ajustarse.
+
+    La tabla jobs no registra progreso fraccional (solo heartbeat) — progress
+    siempre es None aquí, a diferencia del job_store en memoria que sí lo
+    exponía.
     """
-    job = get_job(job_id)
-    if job is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Job '{job_id}' no encontrado. "
-                   "Puede que la API se haya reiniciado desde que se lanzó.",
-        )
+    try:
+        job_id_int = int(job_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' no encontrado.")
+
+    job = get_queue_job(job_id_int)
+    if job is None or job["owner_user_id"] != current_user["id"]:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' no encontrado.")
+
+    params = job.get("params") or {}
+    status = job["status"]
+    # Estado real de la tabla jobs, sin colapsar — el cliente distingue
+    # 'failed' de 'cancelled' por este campo, no por el texto de error.
+    error_message = job.get("error_message")
+    if status == "cancelled" and error_message is None:
+        error_message = "Job cancelado."
+
+    started_at = job.get("started_at")
+    completed_at = job.get("finished_at")
 
     return RetrainStatusResponse(
         job_id=job_id,
-        model_name=job["model_name"],
-        ticker=job["ticker"],
-        status=job["status"],
-        progress=job.get("progress"),
+        model_name=params.get("model_name", ""),
+        ticker="SPY",
+        status=status,
+        progress=None,
         result=job.get("result"),
-        error=job.get("error"),
-        started_at=job.get("started_at"),
-        completed_at=job.get("completed_at"),
+        error=error_message,
+        started_at=started_at.isoformat() if started_at else None,
+        completed_at=completed_at.isoformat() if completed_at else None,
+    )
+
+
+# =========================================================================== #
+# POST /retrain/{job_id}/cancel                                                #
+# =========================================================================== #
+
+
+@router.post(
+    "/retrain/{job_id}/cancel",
+    response_model=RetrainCancelResponse,
+    status_code=202,
+    summary="Solicita la cancelación de un job de reentrenamiento",
+    description=(
+        "Marca el job para cancelación. NO es instantáneo: un job 'running' "
+        "sigue corriendo hasta el próximo checkpoint del worker (entre folds), "
+        "que es cuando lo pasa a 'cancelled'. Un job 'queued' (aún no tomado "
+        "por ningún worker) se cancela ya mismo, aquí."
+    ),
+    responses={
+        404: {"description": "job_id no encontrado."},
+        409: {"description": "El job ya terminó (done/failed/cancelled); no hay nada que cancelar."},
+    },
+)
+def retrain_cancel(
+    job_id: str,
+    current_user: dict = Depends(get_current_user),
+) -> RetrainCancelResponse:
+    """
+    Solicita la cancelación de un job propio, con el mismo criterio de
+    ownership que GET /retrain/{job_id}: job_id no numérico, inexistente, o
+    de OTRO usuario → 404 (no 403, para no revelar que el job existe).
+
+    Un job ya terminado (done/failed/cancelled/timeout) → 409: cancelar algo
+    que ya no está en curso no tiene efecto, y responder 202 ahí mentiría
+    sobre haber cancelado algo.
+
+    'running' → solo se marca cancel_requested=true (request_cancel). El
+    worker (scripts/run_job_worker.py) es quien de verdad aborta, en su
+    próximo checkpoint entre folds, y transiciona status a 'cancelled'.
+
+    'queued' → un job en cola no ha sido reclamado por ningún worker
+    todavía, así que no hay ningún checkpoint futuro que vaya a mirar el
+    flag antes de que claim_next() lo tome y lo ejecute entero de todas
+    formas. Para que cancelar un 'queued' tenga efecto real, este endpoint
+    lo pasa directamente a 'cancelled' (mark_cancelled) en vez de solo
+    marcar el flag.
+    """
+    try:
+        job_id_int = int(job_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' no encontrado.")
+
+    job = get_queue_job(job_id_int)
+    if job is None or job["owner_user_id"] != current_user["id"]:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' no encontrado.")
+
+    status = job["status"]
+    if status in _TERMINAL_JOB_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Job '{job_id}' ya terminó (status='{status}'); no se puede cancelar.",
+        )
+
+    if status == "queued":
+        mark_cancelled(job_id_int)
+        return RetrainCancelResponse(
+            job_id=job_id,
+            status="cancelled",
+            message="Job cancelado (aún no había sido tomado por ningún worker).",
+        )
+
+    # status == 'running': solo se solicita — el worker completa la transición.
+    request_cancel(job_id_int, current_user["id"])
+    return RetrainCancelResponse(
+        job_id=job_id,
+        status="running",
+        message=(
+            "Cancelación solicitada. El worker abortará el job en su próximo "
+            "checkpoint (entre folds) — consulta GET /retrain/{job_id} para "
+            "ver cuándo pasa a 'error' (cancelled)."
+        ),
     )

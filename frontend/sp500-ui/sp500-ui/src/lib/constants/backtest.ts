@@ -3,20 +3,19 @@ import type { StrategyName, SizingMethod, TaxRegime } from "@/lib/api/types";
 export interface ModelOption {
   name: string;
   task_type: "regression" | "classification";
-  label: string;
 }
 
 export const BACKTEST_MODELS: ModelOption[] = [
-  { name: "baseline_mean",     task_type: "regression",      label: "Baseline Media" },
-  { name: "ridge",             task_type: "regression",      label: "Ridge" },
-  { name: "lasso",             task_type: "regression",      label: "Lasso" },
-  { name: "random_forest",     task_type: "regression",      label: "Random Forest" },
-  { name: "xgboost",           task_type: "regression",      label: "XGBoost" },
-  { name: "lstm",              task_type: "regression",      label: "LSTM" },
-  { name: "gru",               task_type: "regression",      label: "GRU" },
-  { name: "random_forest_clf", task_type: "classification",  label: "Random Forest Clf" },
-  { name: "xgboost_clf",       task_type: "classification",  label: "XGBoost Clf" },
-  { name: "stacking_clf",      task_type: "classification",  label: "Stacking Clf" },
+  { name: "baseline_mean",     task_type: "regression" },
+  { name: "ridge",             task_type: "regression" },
+  { name: "lasso",             task_type: "regression" },
+  { name: "random_forest",     task_type: "regression" },
+  { name: "xgboost",           task_type: "regression" },
+  { name: "lstm",              task_type: "regression" },
+  { name: "gru",               task_type: "regression" },
+  { name: "random_forest_clf", task_type: "classification" },
+  { name: "xgboost_clf",       task_type: "classification" },
+  { name: "stacking_clf",      task_type: "classification" },
 ];
 
 export interface StrategyOption {

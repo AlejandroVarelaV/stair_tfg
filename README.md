@@ -176,10 +176,15 @@ No es un proceso turnkey: requiere claves de API propias y una base de datos pob
 
 Alternativamente, `docker-compose.yml` levanta backend + Postgres + Caddy en local si se dispone de un `.env` propio.
 
+## Web audit agent
+
+[`agent/`](agent/) contiene un agente en Python que audita stair-tfg.me con la API de Anthropic (SEO, accesibilidad, cabeceras de seguridad, rutas internas y páginas legales) y devuelve un backlog priorizado en el que cada hallazgo cita evidencias medidas. Solo diagnostica: las correcciones se revisan aparte. Está diseñado para ejecutarse semanalmente mediante cron; actualmente está en pausa. Documentación (en inglés), diagramas y un ejemplo de salida en [`agent/README.md`](agent/README.md). El historial de cambios está en [`CHANGELOG.md`](CHANGELOG.md).
+
 ## Estructura del proyecto
 
 ```
 stair_tfg/
+├── agent/                  # Agente de auditoría web (ver agent/README.md)
 ├── api/                    # Backend FastAPI (routers, schemas, workers)
 ├── data_pipeline/          # Pipeline de datos, features y modelos ML
 │   ├── backtest/           # Motor de backtest (métricas, tax, sizing)

@@ -403,19 +403,19 @@ class TestRetrainEndpointAcceptsGRU:
         assert req.model_name == "gru"
         assert req.task_type == "regression"
 
-    def test_retrain_endpoint_returns_202_for_gru(self):
+    def test_retrain_endpoint_returns_202_for_gru(self, auth_override):
         """
         POST /api/v1/models/retrain con model_name='gru' devuelve 202.
+
+        /retrain encola en la tabla `jobs` (api.jobs.queue.enqueue) en vez
+        de ejecutar in-process, así que se mockea enqueue en vez de
+        run_retrain_job/job_store (contrato viejo, ya retirado).
         """
         from fastapi.testclient import TestClient
 
         from api.main import app
-        from api.workers import _job_store
 
-        # Limpiar job store para tests aislados
-        _job_store.clear()
-
-        with patch("api.routers.models.run_retrain_job"):
+        with patch("api.routers.models.enqueue", return_value=1):
             client = TestClient(app)
             resp = client.post(
                 "/api/v1/models/retrain",
@@ -439,7 +439,7 @@ class TestRetrainEndpointAcceptsGRU:
         assert body["status"] == "queued"
         assert "job_id" in body
 
-    def test_retrain_endpoint_gru_job_id_retrievable(self):
+    def test_retrain_endpoint_gru_job_id_retrievable(self, auth_override):
         """
         El job_id devuelto por el retrain de GRU es consultable
         vía GET /api/v1/models/retrain/{job_id}.
@@ -447,11 +447,8 @@ class TestRetrainEndpointAcceptsGRU:
         from fastapi.testclient import TestClient
 
         from api.main import app
-        from api.workers import _job_store
 
-        _job_store.clear()
-
-        with patch("api.routers.models.run_retrain_job"):
+        with patch("api.routers.models.enqueue", return_value=1):
             client = TestClient(app)
             create_resp = client.post(
                 "/api/v1/models/retrain",
@@ -467,8 +464,22 @@ class TestRetrainEndpointAcceptsGRU:
             )
 
         job_id = create_resp.json()["job_id"]
-
-        status_resp = client.get(f"/api/v1/models/retrain/{job_id}")
+        fake_row = {
+            "id": 1,
+            "owner_user_id": auth_override["id"],
+            "kind": "retrain",
+            "status": "queued",
+            "params": {"model_name": "gru"},
+            "result": None,
+            "error_message": None,
+            "worker_id": None,
+            "heartbeat_at": None,
+            "created_at": None,
+            "started_at": None,
+            "finished_at": None,
+        }
+        with patch("api.routers.models.get_queue_job", return_value=fake_row):
+            status_resp = client.get(f"/api/v1/models/retrain/{job_id}")
         assert status_resp.status_code == 200
         assert status_resp.json()["model_name"] == "gru"
 

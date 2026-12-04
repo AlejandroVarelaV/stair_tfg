@@ -4,7 +4,7 @@ import { useEffect, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { Brain, ChevronDown, ChevronRight } from "lucide-react";
 import { PipelinePiece } from "./PipelinePiece";
-import { LupaTooltip } from "@/components/common";
+import { LupaTooltip, ModelSelector, type ModelPerfInfo } from "@/components/common";
 import { HyperparamsEditor } from "./HyperparamsEditor";
 import { useModelsList, useModelsPerformance } from "@/lib/api/hooks";
 import { useMemo } from "react";
@@ -63,23 +63,31 @@ export function ModelPiece({
   const list = useModelsList();
   const meta = list.data?.models.find((m) => m.name === modelName);
 
-  // Sharpe OOS for model selector labels — same (granularity, horizon) as the selected slot.
-  // Only {1, 5, 21} have deployed models; any other horizon keeps sharpeMap empty (safety net).
+  // Perf flags (Sharpe / degenerado / señal débil) for the model selector — same
+  // (granularity, horizon) as the selected slot. Only {1, 5, 21} have deployed
+  // models; any other horizon keeps perfMap empty (safety net).
   const VALID_PERF_HORIZONS: ReadonlyArray<1 | 5 | 21> = [1, 5, 21];
   const safeHorizon = (VALID_PERF_HORIZONS as ReadonlyArray<number>).includes(horizon)
     ? (horizon as 1 | 5 | 21)
     : undefined;
 
   const { data: perfData } = useModelsPerformance({ granularity, horizon: safeHorizon });
-  const sharpeMap = useMemo(() => {
-    const map = new Map<string, string>();
+  const perfMap = useMemo(() => {
+    const map = new Map<string, ModelPerfInfo>();
     if (safeHorizon == null || !perfData?.models) return map;
     for (const item of perfData.models) {
       const s = item.oos_metrics?.sharpe_ratio_oos;
-      if (s != null) map.set(item.model_name, ` · ${s.toFixed(2)}`);
+      map.set(item.model_name, {
+        sharpeLabel:  s != null ? `Sharpe ${s.toFixed(2)}` : undefined,
+        isDegenerate: item.is_degenerate === true,
+        lowSignal:    item.low_signal === true,
+      });
     }
     return map;
   }, [perfData, safeHorizon]);
+
+  const regressionFamilies = FAMILIES.filter((n) => !isClassifier(n));
+  const classificationFamilies = FAMILIES.filter(isClassifier);
 
   useEffect(() => {
     if (meta?.default_params) {
@@ -99,18 +107,28 @@ export function ModelPiece({
       accent="model"
     >
       <Field label={t("family")} explanation={tLupa("family")}>
-        <select
-          value={modelName}
-          onChange={(e) => onChange({ modelName: e.target.value })}
-          className="w-full rounded-md bg-[var(--bg-input)] border border-[var(--border)] px-3 py-2 text-sm text-[var(--text-primary)]"
-        >
-          {FAMILIES.map((n) => (
-            <option key={n} value={n} disabled={isClassifier(n)}>
-              {tFamilies(n as Parameters<typeof tFamilies>[0])}
-              {isClassifier(n) ? " (clasificación — próximamente)" : sharpeMap.get(n) ?? ""}
-            </option>
-          ))}
-        </select>
+        <ModelSelector
+          groups={[
+            {
+              heading: t("regression"),
+              models: regressionFamilies.map((n) => ({ name: n, label: tFamilies(n as Parameters<typeof tFamilies>[0]) })),
+            },
+            {
+              heading: t("classification"),
+              models: classificationFamilies.map((n) => ({
+                name: n,
+                label: tFamilies(n as Parameters<typeof tFamilies>[0]),
+                disabledReason: t("classifierComingSoon"),
+              })),
+            },
+          ]}
+          perfMap={perfMap}
+          selected={modelName}
+          onSelect={(name) => onChange({ modelName: name })}
+          degenerateTooltip={tLupa("modelDegenerate")}
+          lowSignalTooltip={tLupa("modelLowSignal")}
+          lowSignalTag={t("lowSignalTag")}
+        />
       </Field>
 
       {mode !== "predict" && (

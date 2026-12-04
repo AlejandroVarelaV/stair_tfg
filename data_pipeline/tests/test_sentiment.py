@@ -114,13 +114,18 @@ def test_fetch_vix_uses_fallback_when_no_last_dates(mock_fred_series):
         assert "2000-01-01" in str(mock_fred.return_value.get_series.call_args)
 
 
-def test_fetch_vix_raises_runtime_error_on_fred_failure():
+def test_fetch_vix_returns_empty_on_fred_failure():
+    """fetch_vix_data es best-effort: un fallo de FRED no debe tumbar el
+    pipeline. Se loguea un warning y se devuelve un DataFrame vacío, igual
+    que cuando no hay datos nuevos que descargar (no se lanza RuntimeError).
+    """
     with patch("data_pipeline.tasks.sentiment.Fred") as mock_fred, \
          patch("data_pipeline.tasks.sentiment.get_secret", return_value="k"):
         mock_fred.return_value.get_series.side_effect = ConnectionError("down")
 
-        with pytest.raises(RuntimeError, match="VIXCLS"):
-            fetch_vix_data.__wrapped__({"SPY": date(2023, 12, 31)})
+        result = fetch_vix_data.__wrapped__({"SPY": date(2023, 12, 31)})
+
+        assert result.empty
 
 
 def test_fetch_vix_index_is_normalized(mock_fred_series):

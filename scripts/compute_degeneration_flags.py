@@ -2,7 +2,11 @@
 scripts/compute_degeneration_flags.py
 =======================================
 Computa y persiste los flags de degeneración en model_runs para todos los
-slots con is_deployed=TRUE.
+slots con is_deployed=TRUE. Con --hpo-dir PATH incluye además los runs
+públicos run_tag='hpo' (status='ok') cuyo model_path empiece por ese
+directorio, y SOLO su generación más reciente — la comparativa HPO
+informativa vive en models/hpo/ y nunca se sirve. El UPDATE nunca toca
+is_deployed.
 
 Serving-path replicado de ml_contract.predict():
   1. load_model(model_path)           — pkl exacto registrado en BD
@@ -16,18 +20,28 @@ Flags seteados:
   low_signal    = std < 0.001 AND n_unique > 1
   is_calibrated = metadata.is_calibrated (leído del pkl en la misma pasada)
 
-Resultados esperados (auditoría 2026-06-10):
+Snapshot de referencia (auditoría 2026-06-10, un único reentreno manual):
   is_degenerate : 8  (lasso daily ×3, xgboost daily ×3,
                        rf_clf daily h=21, xgboost_clf monthly h=5)
   low_signal    : 5  (ridge/rf/lstm/gru daily h=1, lasso weekly h=1)
   is_calibrated : TRUE en rf_clf y xgboost_clf, FALSE en resto
 
-Si los conteos difieren, el script termina con código de salida 1 y reporte.
+REPORTE, NO ASERCIÓN (a partir del reentreno mensual automatizado):
+  Los conteos de arriba son una FOTO de un momento dado, no un contrato.
+  Cada reentreno mensual cambia los modelos servidos (nuevos hiperparámetros,
+  a veces HPO nested trimestral) y por tanto puede cambiar legítimamente
+  cuántos slots caen en cada flag — eso no es un fallo del script.
+  Este script reporta los conteos actuales y su variación respecto al run
+  anterior (persistida en STATE_FILE), pero nunca bloquea el UPDATE por
+  ello: la decisión de si una variación es preocupante es del operador, no
+  de una aserción hardcodeada. La definición de los flags en sí
+  (is_degenerate = n_unique==1, low_signal = std<umbral) no cambia aquí.
 
 Uso:
-  cd /home/stair/TFG/version_final
+  cd $HOME/TFG/version_final
   source venv/bin/activate
   python scripts/compute_degeneration_flags.py [--dry-run]
+  python scripts/compute_degeneration_flags.py --hpo-dir models/hpo
 """
 
 from __future__ import annotations
@@ -58,8 +72,19 @@ MODEL_DIR = os.getenv("MODEL_DIR", "models/")
 LOW_SIGNAL_STD_THRESHOLD = 0.001
 N_OBS = 252  # ventana de serving-path (últimas N filas)
 
-EXPECTED_DEGENERATE = 8
-EXPECTED_LOW_SIGNAL = 5
+# Snapshot de referencia de la auditoría 2026-06-10 — solo para el mensaje
+# informativo de la primera ejecución (antes de que exista STATE_FILE). No
+# es una aserción: ver cabecera del módulo.
+REFERENCE_DEGENERATE = 8
+REFERENCE_LOW_SIGNAL = 5
+
+# Persiste los conteos de la última ejecución real (no --dry-run) para poder
+# reportar la variación respecto al run anterior. Un JSON simple basta: solo
+# lo lee/escribe este script, nunca se consulta desde la API ni otro script.
+STATE_FILE = os.getenv(
+    "DEGENERATION_STATE_FILE",
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs", "degeneration_flags_state.json"),
+)
 
 # ---------------------------------------------------------------------------
 # Helpers de serving-path
@@ -77,7 +102,7 @@ def _apply_serving_path(
 
     Pasos: load_feature_matrix → imputación → escalado → model.predict.
     """
-    from data_pipeline.ml.ml_contract import load_feature_matrix
+    from data_pipeline.ml.ml_contract import apply_scaler_state, load_feature_matrix
 
     # ── 1. Cargar feature matrix ────────────────────────────────────── #
     # Las columnas *_available son generadas dinámicamente por la imputación
@@ -104,21 +129,7 @@ def _apply_serving_path(
                 X[col] = X[col].fillna(median_val)
 
     # ── 3. Escalado StandardScaler ──────────────────────────────────── #
-    scaler_state: Optional[Dict[str, Any]] = metadata.scaler_state
-    if scaler_state is not None:
-        from sklearn.preprocessing import StandardScaler as _SS
-        inf_scaler = _SS()
-        inf_scaler.mean_ = np.array(scaler_state["mean_"])
-        inf_scaler.scale_ = np.array(scaler_state["scale_"])
-        inf_scaler.n_features_in_ = len(scaler_state["mean_"])
-        cols_to_scale = [
-            c for c in scaler_state.get("feature_names", []) if c in X.columns
-        ]
-        if cols_to_scale:
-            X = X.copy()
-            X[cols_to_scale] = inf_scaler.transform(
-                X[cols_to_scale].values.astype(float)
-            )
+    X = apply_scaler_state(X, metadata.scaler_state)
 
     # ── 4. Últimas n_obs filas ──────────────────────────────────────── #
     X_window = X.iloc[-n_obs:]
@@ -165,6 +176,117 @@ def _compute_flags(
 
 
 # ---------------------------------------------------------------------------
+# Estado (para reportar variación respecto al run anterior)
+# ---------------------------------------------------------------------------
+
+def _load_previous_state(state_file: str) -> Optional[Dict[str, Any]]:
+    """Devuelve el estado del run anterior, o None si no existe/está corrupto."""
+    import json
+
+    if not os.path.exists(state_file):
+        return None
+    try:
+        with open(state_file, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception as exc:
+        logger.warning("No se pudo leer STATE_FILE ('%s'): %s. Se trata como primera ejecución.", state_file, exc)
+        return None
+
+
+def _save_state(state_file: str, n_degenerate: int, n_low_signal: int, n_calibrated: int, total: int) -> None:
+    """Persiste los conteos de esta ejecución para la próxima comparación."""
+    import json
+    from datetime import datetime, timezone
+
+    os.makedirs(os.path.dirname(state_file), exist_ok=True)
+    payload = {
+        "computed_at": datetime.now(tz=timezone.utc).isoformat(),
+        "total_slots": total,
+        "is_degenerate": n_degenerate,
+        "low_signal": n_low_signal,
+        "is_calibrated": n_calibrated,
+    }
+    with open(state_file, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+
+
+# ---------------------------------------------------------------------------
+# Entregable E — comparación contra baseline_mean (propuesta, migración 040
+# NO aplicada — ver database/migrations/040_vs_baseline_label.sql). Este
+# bloque comprueba en runtime si las columnas existen antes de escribir, así
+# que es inofensivo ejecutar este script antes de aplicar esa migración: se
+# calcula y loguea igual, solo se omite el UPDATE de esas dos columnas.
+# ---------------------------------------------------------------------------
+
+def _compute_vs_baseline(results: List[Dict]) -> None:
+    """
+    Añade 'vs_baseline_sharpe_delta' y 'beats_baseline' a cada dict de
+    `results` (in-place). Ancla: oos_sharpe del baseline_mean DESPLEGADO del
+    MISMO (ticker, granularity, horizon). Si no hay baseline para ese slot
+    (no debería ocurrir — auditoría 2026-08: 1 por cada uno de los 8 slots),
+    se usa un ancla de oos_sharpe=0 en su lugar, nunca se deja de calcular.
+
+    baseline_mean queda excluido (ambos campos None en su propia fila) — no
+    se compara consigo mismo, igual que is_degenerate/low_signal.
+
+    Es un HECHO MEDIDO, no un veredicto: no decide nada sobre is_deployed.
+    """
+    baseline_sharpe_by_slot: Dict[Tuple[str, str, int], Optional[float]] = {}
+    for r in results:
+        if r["model_name"] == "baseline_mean":
+            baseline_sharpe_by_slot[(r["ticker"], r["granularity"], r["horizon"])] = r["oos_sharpe"]
+
+    for r in results:
+        if r["model_name"] == "baseline_mean":
+            r["vs_baseline_sharpe_delta"] = None
+            r["beats_baseline"] = None
+            continue
+
+        key = (r["ticker"], r["granularity"], r["horizon"])
+        baseline_sharpe = baseline_sharpe_by_slot.get(key)
+        if baseline_sharpe is None:
+            # No hay baseline_mean desplegado para este slot (o su oos_sharpe
+            # es NULL). El comportamiento no cambia — se sigue calculando el
+            # delta — pero contra 0.0 en vez de contra un benchmark real, así
+            # que dejamos constancia en el log en vez de hacerlo en silencio.
+            logger.warning(
+                "vs_baseline: sin baseline_mean para %s/%s/h=%s — delta calculado contra ancla 0.0",
+                r["ticker"], r["granularity"], r["horizon"],
+            )
+            baseline_sharpe = 0.0  # ancla de respaldo si falta el benchmark del slot
+
+        if r["oos_sharpe"] is None:
+            r["vs_baseline_sharpe_delta"] = None
+            r["beats_baseline"] = None
+        else:
+            delta = r["oos_sharpe"] - baseline_sharpe
+            r["vs_baseline_sharpe_delta"] = delta
+            r["beats_baseline"] = delta > 0
+
+
+def _vs_baseline_columns_exist(engine) -> bool:
+    from sqlalchemy import text
+
+    with engine.connect() as conn:
+        n = conn.execute(
+            text(
+                "SELECT count(*) FROM information_schema.columns "
+                "WHERE table_name = 'model_runs' "
+                "  AND column_name IN ('vs_baseline_sharpe_delta', 'beats_baseline')"
+            )
+        ).scalar_one()
+    return n == 2
+
+
+def _format_delta(current: int, previous: Optional[int]) -> str:
+    if previous is None:
+        return f"{current} (sin run anterior para comparar)"
+    delta = current - previous
+    sign = "+" if delta > 0 else ""
+    return f"{current} (anterior: {previous}, Δ{sign}{delta})"
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -178,8 +300,23 @@ def main() -> None:
         action="store_true",
         help="Muestra los flags sin hacer UPDATE en la BD.",
     )
+    parser.add_argument(
+        "--hpo-dir",
+        metavar="PATH",
+        default=None,
+        help=(
+            "Directorio de los .pkl de la pasada HPO informativa "
+            "(p.ej. models/hpo). Si se pasa, además de los slots desplegados "
+            "se flaggean los runs públicos run_tag='hpo', status='ok' cuyo "
+            "model_path empiece por ese directorio, y SOLO la generación "
+            "entrenada más recientemente (la retención en disco conserva "
+            "más de una). Sin este flag, comportamiento idéntico al "
+            "histórico: solo is_deployed=TRUE."
+        ),
+    )
     args = parser.parse_args()
     dry_run: bool = args.dry_run
+    hpo_dir: Optional[str] = args.hpo_dir
 
     from sqlalchemy import create_engine, text
     from data_pipeline.ml.serialization import load_model
@@ -188,33 +325,87 @@ def main() -> None:
 
     # ── Consulta de slots desplegados ───────────────────────────────── #
     with engine.connect() as conn:
-        rows = conn.execute(
+        rows = list(conn.execute(
             text(
                 """
-                SELECT id, model_name, granularity, horizon, run_tag, model_path
+                SELECT id, ticker, model_name, granularity, horizon, run_tag, model_path, oos_sharpe
                 FROM model_runs
                 WHERE is_deployed = TRUE
                 ORDER BY granularity, horizon, model_name
                 """
             )
-        ).fetchall()
+        ).fetchall())
 
-    total = len(rows)
-    logger.info("Slots con is_deployed=TRUE: %d", total)
-    if total == 0:
+    n_deployed = len(rows)
+    logger.info("Slots con is_deployed=TRUE: %d", n_deployed)
+    if n_deployed == 0:
         logger.error("No hay runs desplegados. Ejecuta primero el UPDATE is_deployed.")
         sys.exit(1)
+
+    # ── Consulta opcional de la pasada HPO informativa (--hpo-dir) ───── #
+    # Solo la generación MÁS RECIENTE (trained_at::date == el máximo del
+    # propio conjunto hpo): la retención en disco conserva varias generaciones
+    # de .pkl (RETRAIN_RETENTION_KEEP_N, por defecto 2) y no queremos
+    # reflaggear la vieja. Con el scope que usa monthly_retrain
+    # (HPO_SCOPES['no-networks'] en retrain_all_production_models.py: ridge,
+    # lasso, random_forest, random_forest_clf, xgboost, xgboost_clf) son
+    # 6 modelos × 3 horizontes daily (1, 5, 21) = 18 filas.
+    n_hpo = 0
+    if hpo_dir:
+        hpo_prefix = os.path.join(hpo_dir, "")  # asegura separador final
+        with engine.connect() as conn:
+            hpo_rows = list(conn.execute(
+                text(
+                    """
+                    SELECT id, ticker, model_name, granularity, horizon, run_tag, model_path, oos_sharpe
+                    FROM model_runs
+                    WHERE owner_user_id IS NULL
+                      AND run_tag = 'hpo'
+                      AND status = 'ok'
+                      AND model_path LIKE :prefix || '%'
+                      AND trained_at::date = (
+                          SELECT max(trained_at::date)
+                          FROM model_runs
+                          WHERE owner_user_id IS NULL
+                            AND run_tag = 'hpo'
+                            AND status = 'ok'
+                            AND model_path LIKE :prefix || '%'
+                      )
+                    ORDER BY granularity, horizon, model_name
+                    """
+                ),
+                {"prefix": hpo_prefix},
+            ).fetchall())
+
+        deployed_ids = {r.id for r in rows}
+        hpo_rows = [r for r in hpo_rows if r.id not in deployed_ids]
+        n_hpo = len(hpo_rows)
+        rows = rows + hpo_rows
+        logger.info(
+            "Runs HPO (--hpo-dir=%s, run_tag='hpo', última generación): %d",
+            hpo_dir, n_hpo,
+        )
+
+    total = len(rows)
 
     # ── Procesar cada slot ──────────────────────────────────────────── #
     results: List[Dict] = []
     errors: List[str] = []
 
     for i, row in enumerate(rows, 1):
-        run_id, model_name, granularity, horizon, run_tag, model_path = (
-            row.id, row.model_name, row.granularity,
-            row.horizon, row.run_tag, row.model_path,
+        run_id, ticker, model_name, granularity, horizon, run_tag, model_path, oos_sharpe = (
+            row.id, row.ticker, row.model_name, row.granularity,
+            row.horizon, row.run_tag, row.model_path, row.oos_sharpe,
         )
         slot_key = f"{model_name}/{granularity}/h={horizon}({run_tag})"
+
+        # B4: un .pkl ausente en disco NO aborta la pasada — se salta con un
+        # warning y se sigue. Al mezclar el conjunto desplegado con el de HPO
+        # (retención, generaciones antiguas ya borradas) esto puede pasar sin
+        # que signifique un fallo real.
+        if not model_path or not os.path.exists(model_path):
+            logger.warning("[%d/%d] SKIP (pkl no existe en disco): %s -> %s", i, total, slot_key, model_path)
+            continue
 
         try:
             # Carga el pkl exacto del slot desplegado
@@ -243,6 +434,11 @@ def main() -> None:
             results.append(
                 {
                     "id": run_id,
+                    "ticker": ticker,
+                    "model_name": model_name,
+                    "granularity": granularity,
+                    "horizon": horizon,
+                    "oos_sharpe": float(oos_sharpe) if oos_sharpe is not None else None,
                     "slot": slot_key,
                     "is_degenerate": is_degenerate,
                     "low_signal": low_signal,
@@ -262,16 +458,49 @@ def main() -> None:
             logger.error("  %s", e)
         sys.exit(1)
 
-    # ── Verificación de conteos ─────────────────────────────────────── #
+    # ── Entregable E: hecho medido vs. baseline_mean (in-place en results) ── #
+    _compute_vs_baseline(results)
+    vs_baseline_columns_exist = _vs_baseline_columns_exist(engine)
+    n_beats = sum(1 for r in results if r["beats_baseline"] is True)
+    n_labeled = sum(1 for r in results if r["beats_baseline"] is not None)
+    logger.info(
+        "  vs_baseline   : %d/%d modelos (no-baseline) baten a baseline_mean%s",
+        n_beats, n_labeled,
+        "" if vs_baseline_columns_exist else " [migración 040 no aplicada — no se persiste]",
+    )
+    for r in results:
+        if r["model_name"] != "baseline_mean" and r["vs_baseline_sharpe_delta"] is not None:
+            logger.info(
+                "  [VS_BASELINE] %-55s delta=%+.4f  beats=%s",
+                r["slot"], r["vs_baseline_sharpe_delta"], r["beats_baseline"],
+            )
+
+    # ── Reporte de conteos (informativo — NO bloquea el UPDATE) ────────── #
+    # Los conteos cambian legítimamente de un reentreno a otro (nuevos
+    # hiperparámetros, HPO trimestral); no hay un valor "correcto" fijo que
+    # asertar. Se reporta el delta contra el run anterior para que el
+    # operador lo revise, pero la decisión de actuar es suya.
     n_degenerate = sum(r["is_degenerate"] for r in results)
     n_low_signal = sum(r["low_signal"] for r in results)
     n_calibrated = sum(r["is_calibrated"] for r in results)
 
+    previous = _load_previous_state(STATE_FILE)
+    prev_degenerate = previous.get("is_degenerate") if previous else None
+    prev_low_signal = previous.get("low_signal") if previous else None
+    prev_calibrated = previous.get("is_calibrated") if previous else None
+
     logger.info("=" * 70)
     logger.info("RESUMEN:")
-    logger.info("  is_degenerate : %d  (esperado %d)", n_degenerate, EXPECTED_DEGENERATE)
-    logger.info("  low_signal    : %d  (esperado %d)", n_low_signal, EXPECTED_LOW_SIGNAL)
-    logger.info("  is_calibrated : %d", n_calibrated)
+    logger.info("  is_degenerate : %s", _format_delta(n_degenerate, prev_degenerate))
+    logger.info("  low_signal    : %s", _format_delta(n_low_signal, prev_low_signal))
+    logger.info("  is_calibrated : %s", _format_delta(n_calibrated, prev_calibrated))
+    if previous is None:
+        logger.info(
+            "  (snapshot de referencia de la auditoría 2026-06-10: "
+            "is_degenerate=%d, low_signal=%d — sin STATE_FILE previo, "
+            "informativo únicamente)",
+            REFERENCE_DEGENERATE, REFERENCE_LOW_SIGNAL,
+        )
     logger.info("=" * 70)
 
     # Slots degenerados y low_signal para auditoría
@@ -282,49 +511,49 @@ def main() -> None:
         if r["low_signal"]:
             logger.info("  [LOW_SIGNAL] %s", r["slot"])
 
-    mismatch = (
-        n_degenerate != EXPECTED_DEGENERATE
-        or n_low_signal != EXPECTED_LOW_SIGNAL
-    )
-    if mismatch:
-        logger.error(
-            "CONTEOS NO COINCIDEN CON AUDITORÍA. "
-            "Esperado: is_degenerate=%d, low_signal=%d. "
-            "Obtenido: is_degenerate=%d, low_signal=%d. "
-            "NO se aplica el UPDATE. Revisar el mapa de flags.",
-            EXPECTED_DEGENERATE, EXPECTED_LOW_SIGNAL,
-            n_degenerate, n_low_signal,
-        )
-        sys.exit(1)
-
-    logger.info("Conteos validados. Esperado == Obtenido.")
-
     if dry_run:
-        logger.info("DRY-RUN: no se modifica la BD.")
+        logger.info("DRY-RUN: no se modifica la BD ni STATE_FILE.")
         return
 
     # ── UPDATE en BD ────────────────────────────────────────────────── #
-    update_sql = text(
-        """
-        UPDATE model_runs
-        SET
-            is_degenerate = :is_degenerate,
-            low_signal    = :low_signal,
-            is_calibrated = :is_calibrated
-        WHERE id = :id
-        """
-    )
+    # vs_baseline_sharpe_delta/beats_baseline solo se incluyen si la
+    # migración 040 (propuesta, no aplicada) ya está en el esquema.
+    if vs_baseline_columns_exist:
+        update_sql = text(
+            """
+            UPDATE model_runs
+            SET
+                is_degenerate = :is_degenerate,
+                low_signal    = :low_signal,
+                is_calibrated = :is_calibrated,
+                vs_baseline_sharpe_delta = :vs_baseline_sharpe_delta,
+                beats_baseline = :beats_baseline
+            WHERE id = :id
+            """
+        )
+    else:
+        update_sql = text(
+            """
+            UPDATE model_runs
+            SET
+                is_degenerate = :is_degenerate,
+                low_signal    = :low_signal,
+                is_calibrated = :is_calibrated
+            WHERE id = :id
+            """
+        )
     with engine.begin() as conn:
         for r in results:
-            conn.execute(
-                update_sql,
-                {
-                    "id": r["id"],
-                    "is_degenerate": r["is_degenerate"],
-                    "low_signal": r["low_signal"],
-                    "is_calibrated": r["is_calibrated"],
-                },
-            )
+            params = {
+                "id": r["id"],
+                "is_degenerate": r["is_degenerate"],
+                "low_signal": r["low_signal"],
+                "is_calibrated": r["is_calibrated"],
+            }
+            if vs_baseline_columns_exist:
+                params["vs_baseline_sharpe_delta"] = r["vs_baseline_sharpe_delta"]
+                params["beats_baseline"] = r["beats_baseline"]
+            conn.execute(update_sql, params)
 
     logger.info("UPDATE aplicado a %d filas.", len(results))
     engine.dispose()
@@ -350,6 +579,11 @@ def main() -> None:
         "POST-UPDATE BD: is_degenerate=%d, low_signal=%d, is_calibrated=%d",
         post.n_degen, post.n_low, post.n_cal,
     )
+
+    # Persistir el estado de ESTE run para que la próxima ejecución pueda
+    # reportar la variación (post-UPDATE: son los conteos que quedan en BD).
+    _save_state(STATE_FILE, post.n_degen, post.n_low, post.n_cal, total=len(results))
+    logger.info("Estado guardado en '%s' para la próxima comparación.", STATE_FILE)
 
 
 if __name__ == "__main__":

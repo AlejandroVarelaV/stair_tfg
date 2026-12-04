@@ -26,10 +26,17 @@ from math import isnan
 from typing import List, Optional, Tuple
 
 import pandas as pd
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 
+from api.auth.dependencies import get_verified_user
+from api.backtest_concurrency import try_acquire_slot
+from api.quota_db import (
+    release as _release_quota,
+    reserve as _reserve_quota,
+    seconds_until_midnight_utc,
+)
 from api.schemas import (
     BacktestEquityPoint,
     BacktestMetrics,
@@ -45,6 +52,12 @@ DB_URL    = os.getenv("DATABASE_URL", "postgresql://user:pass@localhost:5432/sp5
 MODEL_DIR = os.getenv("MODEL_DIR", "models/")
 
 _engine: Engine = create_engine(DB_URL, pool_pre_ping=True)
+
+# Cuota diaria por usuario para POST /backtest/run (ver api/quota_db.py y
+# migración 046_endpoint_quota.sql). Configurable por entorno para tests/
+# staging; en producción se fija vía docker-compose.yml.
+BACKTEST_DAILY_LIMIT: int = int(os.getenv("BACKTEST_DAILY_LIMIT", "10"))
+_QUOTA_ENDPOINT_KEY = "backtest_run"
 
 
 # =========================================================================== #
@@ -128,7 +141,7 @@ def _load_prices(ticker: str, start: date, end: date) -> pd.Series:
         )
     except Exception as exc:
         logger.error("Error cargando precios para %s: %s", ticker, exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error de base de datos: {exc}")
+        raise HTTPException(status_code=500, detail="Error de base de datos.")
 
     if df.empty:
         raise HTTPException(
@@ -143,8 +156,58 @@ def _load_prices(ticker: str, start: date, end: date) -> pd.Series:
     )
 
 
-def _build_strategy(req: BacktestRequest):
-    """Instancia la estrategia correcta según strategy_name."""
+# Defaults de ModelSignalStrategy heredados de BacktestRequest, tal como
+# los define el schema de Pydantic (api/schemas.py). Están calibrados para
+# regresión (log-retorno esperado ~0.1%); no tienen sentido como umbral de
+# probabilidad para un clasificador.
+_REGRESSION_DEFAULT_BUY_THRESHOLD  = 0.001
+_REGRESSION_DEFAULT_SELL_THRESHOLD = -0.001
+
+# Umbral de decisión estándar para un clasificador binario: P(subida) > 0.5
+# significa que el modelo asigna más de la mitad de la probabilidad a que
+# suba. Se aplica solo cuando el request no ha personalizado el umbral
+# (sigue en el default heredado de regresión) — si el caller pasa un valor
+# explícito distinto (p.ej. 0.6, 0.7 para ser más conservador), se respeta.
+_CLASSIFICATION_DEFAULT_THRESHOLD = 0.5
+
+
+def _resolve_model_signal_thresholds(
+    req: BacktestRequest, task_type: str
+) -> Tuple[float, float]:
+    """
+    Resuelve (buy_threshold, sell_threshold) efectivos para ModelSignalStrategy.
+
+    Para clasificación, si el request trae los defaults de regresión sin
+    modificar (0.001 / -0.001), se sustituyen por el default de clasificación
+    (0.5 / 0.5) — ver _CLASSIFICATION_DEFAULT_THRESHOLD. Un valor explícito
+    distinto de esos defaults (p.ej. un barrido 0.3/0.5/0.7) se respeta tal cual.
+    """
+    if task_type != "classification":
+        return req.buy_threshold, req.sell_threshold
+
+    buy = req.buy_threshold
+    if buy == _REGRESSION_DEFAULT_BUY_THRESHOLD:
+        buy = _CLASSIFICATION_DEFAULT_THRESHOLD
+
+    sell = req.sell_threshold
+    if sell == _REGRESSION_DEFAULT_SELL_THRESHOLD:
+        sell = _CLASSIFICATION_DEFAULT_THRESHOLD
+
+    return buy, sell
+
+
+def _build_strategy(req: BacktestRequest, task_type: Optional[str] = None):
+    """
+    Instancia la estrategia correcta según strategy_name.
+
+    Args:
+        task_type: "regression" | "classification" | None. Solo relevante
+                   para strategy_name="model_signal"; determina cómo
+                   ModelSignalStrategy interpreta buy_threshold/sell_threshold
+                   (log-retorno vs P(subida) ∈ [0,1]). Debe venir de
+                   metadata.task_type (ver _load_model_predictions), no
+                   inferirse aquí.
+    """
     from data_pipeline.backtest.strategies import (  # noqa: PLC0415
         BuyAndHoldStrategy,
         MeanReversionStrategy,
@@ -168,9 +231,12 @@ def _build_strategy(req: BacktestRequest):
         )
 
     if name == "model_signal":
+        effective_task_type = task_type or "regression"
+        buy, sell = _resolve_model_signal_thresholds(req, effective_task_type)
         return ModelSignalStrategy(
-            buy_threshold=req.buy_threshold,
-            sell_threshold=req.sell_threshold,
+            task_type=effective_task_type,
+            buy_threshold=buy,
+            sell_threshold=sell,
             allow_short=req.allow_short,
         )
 
@@ -188,12 +254,26 @@ def _load_model_predictions(
     granularity: str,
     start: date,
     end: date,
-) -> pd.Series:
+) -> Tuple[Optional[pd.Series], Optional[pd.Series], str, str]:
     """
     Genera predicciones OOS usando el modelo ML especificado.
-    Devuelve pd.Series(predicted_return, index=DatetimeIndex).
+
+    Ramifica por metadata.task_type (viene serializado en el .pkl, ver
+    ModelMetadata.task_type en data_pipeline/ml/serialization.py):
+      - regression:     model.predict() = log-retorno predicho.
+      - classification: model.predict_proba()[:, 1] = P(subida) ∈ [0,1].
+                        NUNCA se usa model.predict() para clasificación:
+                        para xgboost_clf/random_forest_clf/stacking_clf
+                        devuelve una etiqueta dura {0,1}, no un retorno,
+                        y tratarla como tal anula cualquier umbral configurado.
+
+    Returns:
+        (predicted_returns, predicted_probs, task_type, trained_at) —
+        exactamente uno de los dos Series es no-None, según task_type.
+        trained_at es metadata.trained_at (ISO 8601), propagado hasta
+        BacktestResponse.model_trained_at (ver _serialize_result).
     """
-    from data_pipeline.ml.ml_contract import _reconstruct_inference_X  # noqa: PLC0415
+    from data_pipeline.ml.ml_contract import _reconstruct_inference_X, apply_scaler_state  # noqa: PLC0415
     from data_pipeline.ml.serialization import get_best_model           # noqa: PLC0415
 
     try:
@@ -205,7 +285,18 @@ def _load_model_predictions(
             model_dir=MODEL_DIR,
         )
     except (FileNotFoundError, ValueError) as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        # FileNotFoundError de get_best_model() puede incluir la ruta completa
+        # de MODEL_DIR y, en el peor caso, el texto de una excepción de joblib
+        # al deserializar un .pkl corrupto — no es un mensaje "propio" seguro
+        # de reflejar tal cual.
+        logger.warning(
+            "get_best_model() sin candidatos para %s/%s/h%d/%s: %s",
+            ticker, granularity, horizon, model_name, exc, exc_info=True,
+        )
+        raise HTTPException(
+            status_code=404,
+            detail=f"No se encontró modelo '{model_name}' entrenado para {ticker}.",
+        )
 
     try:
         X, y, dates = _reconstruct_inference_X(
@@ -219,7 +310,12 @@ def _load_model_predictions(
             imputation_constants=metadata.imputation_constants,
         )
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Error al cargar features: {exc}")
+        logger.error("Error al cargar features para %s: %s", ticker, exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Error al cargar features.")
+
+    # Escalado ridge/lasso sobre X COMPLETO, antes de predecir y de recortar
+    # por fechas (B6). Transformación fila a fila: no depende del rango.
+    X = apply_scaler_state(X, metadata.scaler_state)
 
     mask = (dates >= pd.Timestamp(start)) & (dates <= pd.Timestamp(end))
     if not mask.any():
@@ -228,11 +324,32 @@ def _load_model_predictions(
             detail=f"Sin datos de features para {ticker} entre {start} y {end}.",
         )
 
-    X_filtered    = X.loc[mask]
-    dates_filtered = dates[mask]
+    # B6: predecir sobre X COMPLETO y recortar la máscara [start, end]
+    # DESPUÉS de predecir -- nunca antes. model.predict()/predict_proba()
+    # (gru.py y lstm.py) anteponen `lookback-1` filas de ceros sintéticos a
+    # lo que reciban, asumiendo implícitamente que ese input empieza en el
+    # origen real de los datos. Si se recorta X a [start, end] ANTES de
+    # predecir, cualquier start_date posterior al arranque real del
+    # histórico descarta filas reales anteriores que existían -- y el
+    # padding de ceros ocupa su lugar, degradando las primeras
+    # `lookback-1` predicciones del rango pedido. Prediciendo sobre X
+    # completo, el padding de ceros solo afecta a las primeras
+    # `lookback-1` filas del histórico real (donde no hay alternativa),
+    # nunca a las primeras filas del rango que pidió el usuario.
+    if metadata.task_type == "classification":
+        proba_full = model.predict_proba(X)[:, 1]
+        predicted_probs_full = pd.Series(
+            proba_full.astype(float), index=dates, name="predicted_prob"
+        )
+        predicted_probs = predicted_probs_full.loc[mask]
+        return None, predicted_probs, metadata.task_type, metadata.trained_at
 
-    preds = model.predict(X_filtered)
-    return pd.Series(preds.astype(float), index=dates_filtered, name="predicted_return")
+    preds_full = model.predict(X)
+    predicted_returns_full = pd.Series(
+        preds_full.astype(float), index=dates, name="predicted_return"
+    )
+    predicted_returns = predicted_returns_full.loc[mask]
+    return predicted_returns, None, metadata.task_type, metadata.trained_at
 
 
 def _build_contribution(req: BacktestRequest):
@@ -282,8 +399,9 @@ def _build_contribution_schedule(req: BacktestRequest):
 def _serialize_result(
     result,
     req: BacktestRequest,
-    benchmark_equity: Optional[pd.Series] = None,
+    bh_result=None,
     costs_breakdown: Optional[dict] = None,
+    model_trained_at: Optional[str] = None,
 ) -> BacktestResponse:
     """
     Convierte BacktestResult → BacktestResponse serializable por FastAPI.
@@ -292,13 +410,28 @@ def _serialize_result(
     Args:
         result:           BacktestResult del motor principal.
         req:              Request original (para defaults y metadatos).
-        benchmark_equity: Curva de equity del benchmark B&H (con mismas
-                          aportaciones). Si None, benchmark_value = portfolio_value.
+        bh_result:        BacktestResult COMPLETO del benchmark buy & hold
+                          (mismo activo y mismas aportaciones/retiradas que
+                          la estrategia) — B2: se conserva entero, no solo
+                          su equity_curve, para poder leer
+                          bh_result.metrics["total_return_pct"] (mismo
+                          denominador — total_contributed — que
+                          result.metrics["total_return_pct"]). None si el
+                          benchmark no pudo calcularse (ver logger.warning
+                          en run_backtest); en ese caso benchmark_return y
+                          alpha quedan en None, nunca en 0 (un 0 se
+                          confundiría con un benchmark real de retorno
+                          plano).
+        model_trained_at: metadata.trained_at del modelo (solo
+                          strategy_name='model_signal'). None en cualquier
+                          otro caso.
     """
     m  = result.metrics
     ts = result.tax_summary
 
-    # ── Lookup benchmark por fecha ────────────────────────────────────────────
+    benchmark_equity = bh_result.equity_curve if bh_result is not None else None
+
+    # ── Lookup benchmark por fecha (solo para pintar la curva) ────────────────
     bm_by_date: dict = {}
     if benchmark_equity is not None:
         for d, v in zip(benchmark_equity.index, benchmark_equity.values):
@@ -323,15 +456,22 @@ def _serialize_result(
             )
         )
 
-    # ── Retorno y alpha del benchmark ─────────────────────────────────────────
-    if benchmark_equity is not None and len(benchmark_equity) >= 2:
-        bm_first  = _safe_float(benchmark_equity.iloc[0])
-        bm_last   = _safe_float(benchmark_equity.iloc[-1])
-        bm_return = float(bm_last / bm_first - 1) if bm_first > 0 else 0.0
-    else:
-        bm_return = _safe_float(m.get("benchmark_total_return_pct", 0.0)) / 100.0
-
     strategy_total_return = _safe_float(m.get("total_return_pct", 0.0)) / 100.0
+
+    # ── B2: benchmark_return / alpha desde el bh_result COMPLETO ─────────────
+    # bh_result.metrics["total_return_pct"] ya está normalizado por su
+    # propio total_contributed (ver compute_all_metrics) — mismo
+    # denominador que strategy_total_return porque bh_result se ejecuta con
+    # idéntico periodic_contribution/contribution_schedule que la
+    # estrategia (ver run_backtest() más abajo). NUNCA se cae a 0: si el
+    # B&H falló, ambos campos quedan en None.
+    bm_return: Optional[float] = None
+    alpha: Optional[float] = None
+    if bh_result is not None:
+        bh_total_return_pct = bh_result.metrics.get("total_return_pct")
+        if bh_total_return_pct is not None and bh_total_return_pct == bh_total_return_pct:  # descarta NaN
+            bm_return = float(bh_total_return_pct) / 100.0
+            alpha = round(strategy_total_return - bm_return, 6)
 
     # ── Métricas ─────────────────────────────────────────────────────────────
     metrics = BacktestMetrics(
@@ -343,7 +483,7 @@ def _serialize_result(
         n_trades=int(result.n_trades),
         final_capital=_safe_float(m.get("final_equity_eur", req.initial_capital)),
         benchmark_return=bm_return,
-        alpha=round(strategy_total_return - bm_return, 6),
+        alpha=alpha,
     )
 
     # ── Desglose fiscal ───────────────────────────────────────────────────────
@@ -359,6 +499,7 @@ def _serialize_result(
         horizon=req.horizon,
         start_date=result.period_start,
         end_date=result.period_end,
+        model_trained_at=model_trained_at,
         metrics=metrics,
         equity_curve=equity_curve,
         n_points=len(equity_curve),
@@ -390,21 +531,7 @@ def _serialize_result(
 # =========================================================================== #
 
 
-@router.post(
-    "/run",
-    response_model=BacktestResponse,
-    summary="Ejecutar backtest histórico",
-    description=(
-        "Simula una estrategia de trading sobre un período histórico usando el motor "
-        "BacktestEngine completo. Soporta tres estrategias (buy_and_hold, mean_reversion, "
-        "model_signal), tres métodos de sizing y tres regímenes fiscales españoles."
-    ),
-    responses={
-        404: {"description": "Ticker o modelo no encontrado."},
-        422: {"description": "Parámetros inválidos."},
-    },
-)
-def run_backtest(request: BacktestRequest) -> BacktestResponse:
+def _execute_backtest(request: BacktestRequest) -> BacktestResponse:
     """
     Ejecuta el backtest completo para el período [start_date, end_date].
 
@@ -412,6 +539,11 @@ def run_backtest(request: BacktestRequest) -> BacktestResponse:
       - buy_and_hold:    compra t=0, mantiene hasta el final.
       - mean_reversion:  señal por momentum inverso / media móvil / modelo.
       - model_signal:    señal del modelo ML con umbrales de confianza.
+
+    Cuerpo real del endpoint POST /run — extraído a función propia para que
+    el handler del router (más abajo) pueda envolverlo con el hueco de
+    concurrencia y la reserva de cuota (orden: auth -> hueco -> cuota ->
+    ejecución) sin anidar todo este cuerpo dentro de un único `with`.
     """
     from data_pipeline.backtest.backtest_engine import run_backtest as _engine  # noqa: PLC0415
     from data_pipeline.backtest.sizing import SizingMethod                       # noqa: PLC0415
@@ -430,34 +562,43 @@ def run_backtest(request: BacktestRequest) -> BacktestResponse:
         raise
     except Exception as exc:
         logger.error("Error cargando precios: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error cargando precios: {exc}")
+        raise HTTPException(status_code=500, detail="Error cargando precios.")
 
-    # 2. Instanciar estrategia
-    try:
-        strategy = _build_strategy(request)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Error construyendo estrategia: {exc}")
-
-    # 3. Predicciones del modelo (solo model_signal)
+    # 2. Predicciones del modelo (solo model_signal) — se cargan ANTES de
+    #    construir la estrategia porque metadata.task_type (regression vs
+    #    classification) determina cómo ModelSignalStrategy interpreta
+    #    buy_threshold/sell_threshold (log-retorno vs P(subida)).
     predicted_returns: Optional[pd.Series] = None
+    predicted_probs:   Optional[pd.Series] = None
+    model_task_type:   Optional[str]       = None
+    model_trained_at:  Optional[str]       = None
     if (request.strategy_name or "buy_and_hold") == "model_signal":
         try:
-            predicted_returns = _load_model_predictions(
-                db_url=DB_URL,
-                ticker=request.ticker,
-                model_name=request.model_name,  # type: ignore[arg-type]
-                horizon=request.horizon,
-                granularity=request.granularity,
-                start=request.start_date,
-                end=request.end_date,
+            predicted_returns, predicted_probs, model_task_type, model_trained_at = (
+                _load_model_predictions(
+                    db_url=DB_URL,
+                    ticker=request.ticker,
+                    model_name=request.model_name,  # type: ignore[arg-type]
+                    horizon=request.horizon,
+                    granularity=request.granularity,
+                    start=request.start_date,
+                    end=request.end_date,
+                )
             )
         except HTTPException:
             raise
         except Exception as exc:
             logger.error("Error cargando predicciones: %s", exc, exc_info=True)
-            raise HTTPException(status_code=500, detail=f"Error cargando predicciones: {exc}")
+            raise HTTPException(status_code=500, detail="Error cargando predicciones.")
+
+    # 3. Instanciar estrategia (con task_type del modelo, si aplica)
+    try:
+        strategy = _build_strategy(request, task_type=model_task_type)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("Error construyendo estrategia '%s': %s", request.strategy_name, exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Error construyendo estrategia.")
 
     # 4. Aportaciones periódicas (legacy + nuevo sistema de tramos)
     contribution          = _build_contribution(request)
@@ -522,23 +663,33 @@ def run_backtest(request: BacktestRequest) -> BacktestResponse:
             allow_short=request.allow_short,
             cost_model=cost_model,
             predicted_returns=predicted_returns,
+            predicted_probs=predicted_probs,
             ticker=request.ticker,
             force_liquidation=request.force_liquidation,
             granularity=request.granularity,
+            horizon=request.horizon,
             periodic_contribution=contribution,
             contribution_schedule=contribution_schedule,
             tax_regime=tax_regime,
         )
     except Exception as exc:
         logger.error("Error en BacktestEngine: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error en el motor de backtest: {exc}")
+        raise HTTPException(status_code=500, detail="Error en el motor de backtest.")
 
-    # 7b. Benchmark B&H — mismas aportaciones para comparación justa.
-    bh_equity: Optional[pd.Series] = None
-    if (request.strategy_name or "buy_and_hold") != "buy_and_hold":
+    # 7b. Benchmark B&H — mismas aportaciones para comparación justa (B2).
+    # Se conserva el BacktestResult COMPLETO (no solo equity_curve) para
+    # poder leer bh_result.metrics["total_return_pct"] en _serialize_result,
+    # que tiene el mismo denominador (total_contributed) que el de la
+    # estrategia. Si la estrategia YA es buy_and_hold, es su propio
+    # benchmark — no hace falta re-ejecutar el motor. Si el B&H falla,
+    # bh_result queda en None y _serialize_result deja benchmark_return/
+    # alpha en None (nunca en 0) — se registra el error para diagnóstico.
+    if (request.strategy_name or "buy_and_hold") == "buy_and_hold":
+        bh_result = result
+    else:
         from data_pipeline.backtest.strategies import BuyAndHoldStrategy as _BH  # noqa: PLC0415
         try:
-            _bh_result = _engine(
+            bh_result = _engine(
                 prices=prices,
                 strategy=_BH(),
                 initial_capital=request.initial_capital,
@@ -550,10 +701,11 @@ def run_backtest(request: BacktestRequest) -> BacktestResponse:
                 contribution_schedule=contribution_schedule,
                 tax_regime=tax_regime,
             )
-            bh_equity = _bh_result.equity_curve
         except Exception as exc:
+            bh_result = None
             logger.warning(
-                "Benchmark B&H no disponible (se omite del gráfico): %s", exc
+                "Benchmark B&H no disponible (benchmark_return/alpha quedan "
+                "en null): %s", exc, exc_info=True,
             )
 
     # 8. Serializar resultado (con desglose de costes)
@@ -566,6 +718,89 @@ def run_backtest(request: BacktestRequest) -> BacktestResponse:
         "slippage_bps_used":    result.slippage_bps_used,
         "broker_preset":        broker_preset_id,
     }
-    return _serialize_result(result, request, benchmark_equity=bh_equity, costs_breakdown=costs_breakdown)
+    return _serialize_result(
+        result, request, bh_result=bh_result, costs_breakdown=costs_breakdown,
+        model_trained_at=model_trained_at,
+    )
+
+
+# =========================================================================== #
+# POST /run — handler del router: auth -> hueco -> cuota -> ejecución          #
+# =========================================================================== #
+
+
+@router.post(
+    "/run",
+    response_model=BacktestResponse,
+    summary="Ejecutar backtest histórico",
+    description=(
+        "Simula una estrategia de trading sobre un período histórico usando el motor "
+        "BacktestEngine completo. Soporta tres estrategias (buy_and_hold, mean_reversion, "
+        "model_signal), tres métodos de sizing y tres regímenes fiscales españoles."
+    ),
+    responses={
+        404: {"description": "Ticker o modelo no encontrado."},
+        422: {"description": "Parámetros inválidos."},
+        429: {"description": "Sin hueco de concurrencia (reason='busy') o cuota diaria agotada (reason='daily_quota_exceeded')."},
+    },
+)
+def run_backtest(
+    request: BacktestRequest,
+    current_user: dict = Depends(get_verified_user),
+) -> BacktestResponse:
+    """
+    Handler HTTP de POST /run. Orden de comprobaciones: autenticación
+    (Depends, ya resuelto al llegar aquí) -> hueco de concurrencia -> cuota
+    diaria -> ejecución real del backtest (_execute_backtest). El hueco de
+    concurrencia se comprueba ANTES que la cuota para no consumir cuota de
+    un usuario cuyo request ni siquiera va a ejecutarse (ver item 7 del plan).
+
+    Si _execute_backtest termina en un error del SERVIDOR (5xx -- fallo de
+    BD, del motor, o cualquier excepción no controlada que Starlette
+    traduciría en un 500 genérico), la unidad de cuota ya reservada se
+    devuelve (item 7): un 5xx es un fallo nuestro, no un uso real que deba
+    contar contra el límite diario del usuario. Un 4xx (parámetros
+    inválidos, ticker/modelo no encontrado) sí consume cuota -- el usuario
+    hizo una petición real, aunque estuviera mal formada.
+    """
+    if request.initial_capital <= 0:
+        raise HTTPException(status_code=422, detail="initial_capital debe ser mayor que 0.")
+
+    with try_acquire_slot() as lock_conn:
+        if lock_conn is None:
+            raise HTTPException(
+                status_code=429,
+                headers={"Retry-After": "30"},
+                detail={
+                    "error": "rate_limit_exceeded",
+                    "reason": "busy",
+                    "endpoint": _QUOTA_ENDPOINT_KEY,
+                    "retry_after_sec": 30,
+                },
+            )
+
+        if not _reserve_quota(current_user["id"], _QUOTA_ENDPOINT_KEY, BACKTEST_DAILY_LIMIT):
+            retry_after = seconds_until_midnight_utc()
+            raise HTTPException(
+                status_code=429,
+                headers={"Retry-After": str(retry_after)},
+                detail={
+                    "error": "rate_limit_exceeded",
+                    "reason": "daily_quota_exceeded",
+                    "endpoint": _QUOTA_ENDPOINT_KEY,
+                    "limit": BACKTEST_DAILY_LIMIT,
+                    "retry_after_sec": retry_after,
+                },
+            )
+
+        try:
+            return _execute_backtest(request)
+        except HTTPException as exc:
+            if exc.status_code >= 500:
+                _release_quota(current_user["id"], _QUOTA_ENDPOINT_KEY)
+            raise
+        except Exception:
+            _release_quota(current_user["id"], _QUOTA_ENDPOINT_KEY)
+            raise
 
 

@@ -51,6 +51,19 @@ macro_cols: List[str] = [
     "tlt_return_21d", "gld_close_norm",
 ]
 
+# [N3] Columnas alimentadas por fuentes externas best-effort (FRED) donde un
+# fallo transitorio de fetch escribe None en el DataFrame del día. Sin
+# protección, el UPSERT normal (col = EXCLUDED.col) BORRA en la BD un valor
+# bueno de un día anterior con ese None. Para estas columnas el UPSERT usa
+# COALESCE(EXCLUDED.col, <tabla>.col): si el valor nuevo es NULL, conserva el
+# valor ya existente; si es un valor real (fetch exitoso), lo sobrescribe con
+# normalidad. No aplica al resto de columnas (calculadas localmente desde
+# precio, donde un None sí es la respuesta correcta y debe escribirse).
+_preserve_on_null_cols: frozenset[str] = frozenset({
+    "yield_spread_10y3m",
+    "fed_funds_rate", "fed_funds_change_21d", "fed_raising_cycle",
+})
+
 # Features estacionales / de calendario (PARTE C). Calculados desde el índice de fecha.
 seasonal_cols: List[str] = [
     "is_january", "is_december", "is_may_to_october",
@@ -168,9 +181,14 @@ def store_in_db(
 
             cols_sql   = ", ".join(all_cols)
             params_sql = ", ".join(f":{c}" for c in all_cols)
-            # UPSERT por (ticker, date)
+            # UPSERT por (ticker, date).
+            # [N3] Para _preserve_on_null_cols, COALESCE(EXCLUDED.col, tabla.col)
+            # conserva el valor ya persistido cuando el fetch de hoy vino NULL,
+            # en vez de borrarlo — ver comentario junto a _preserve_on_null_cols.
             update_sql = ", ".join(
-                f"{c} = EXCLUDED.{c}"
+                f"{c} = COALESCE(EXCLUDED.{c}, {schema}.{table}.{c})"
+                if c in _preserve_on_null_cols
+                else f"{c} = EXCLUDED.{c}"
                 for c in all_cols
                 if c not in ("ticker", "date")
             )

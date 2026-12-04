@@ -18,12 +18,19 @@ data_sources:
   fred:
     start_date_fallback: "2000-01-01"
     # Series FRED usadas para calcular el yield spread 10Y-3M.
-    # GS10  : 10-Year Treasury Constant Maturity Rate (% p.a.)
-    # TB3MS : 3-Month Treasury Bill Secondary Market Rate (% p.a.)
+    # Ambas DIARIAS a propósito: fetch_macro_data pide una ventana de solo
+    # 2-3 días en el cron diario (last_dates + 1 -> hoy), y una serie
+    # mensual (p.ej. TB3MS) no tiene ninguna observación ahí dentro salvo
+    # que ese día coincida con la publicación del mes — ver N2 (ventana
+    # mínima) para el resto de la mitigación.
+    # DGS10  : 10-Year Treasury Constant Maturity Rate, diaria (% p.a.)
+    # DGS3MO : 3-Month Treasury Constant Maturity Rate, diaria (% p.a.)
+    #          (NO usar TB3MS: es mensual y deja rate_3m en NULL en
+    #          cualquier ventana de fetch más corta que un mes)
     series:
-      - id: "GS10"
+      - id: "DGS10"
         name: "rate_10y"
-      - id: "TB3MS"
+      - id: "DGS3MO"
         name: "rate_3m"
 
 # ── Features ──────────────────────────────────────────────────────────────────

@@ -6,6 +6,7 @@ import { PipelinePiece } from "./PipelinePiece";
 import { LupaTooltip } from "@/components/common";
 import { MARKETS } from "@/lib/markets";
 import { validHorizons } from "@/lib/utils/valid-horizons";
+import { ModelHorizonSelector } from "./ModelHorizonSelector";
 import type { ReactNode } from "react";
 
 interface Props {
@@ -19,20 +20,9 @@ interface Props {
   }) => void;
 }
 
-// Valid horizons per granularity (mirrors deployed model slots).
-// monthly only has h=1 and h=5; h=21 is not deployed.
-const HORIZON_OPTIONS = [
-  { value: 1,  labelKey: "h1"  },
-  { value: 5,  labelKey: "h5"  },
-  { value: 21, labelKey: "h21" },
-] as const;
-
 export function DataPiece({ ticker, granularity, horizon, onChange }: Props) {
   const t = useTranslations("predecir.pieces.data");
-  const tH = useTranslations("predecir.pieces.data.horizonOpts");
   const tLupa = useTranslations("lupa.predecir");
-
-  const visibleHorizons = HORIZON_OPTIONS.filter((o) => validHorizons(granularity).includes(o.value));
 
   function handleGranularityChange(g: "daily" | "weekly" | "monthly") {
     const vh = validHorizons(g);
@@ -73,23 +63,11 @@ export function DataPiece({ ticker, granularity, horizon, onChange }: Props) {
         </select>
       </Field>
 
-      <Field label={t("horizon")} explanation={tLupa("horizon")}>
-        <div className="grid grid-cols-3 gap-1.5">
-          {visibleHorizons.map((opt) => (
-            <button
-              key={opt.value}
-              onClick={() => onChange({ horizon: opt.value })}
-              className={`px-2 py-1.5 rounded-md text-xs font-display font-semibold transition-colors ${
-                horizon === opt.value
-                  ? "bg-[var(--accent)] text-[#080c10]"
-                  : "border border-[var(--border)] text-[var(--text-primary)]/75 hover:border-[var(--accent)]"
-              }`}
-            >
-              {tH(opt.labelKey)}
-            </button>
-          ))}
-        </div>
-      </Field>
+      <ModelHorizonSelector
+        granularity={granularity}
+        horizon={horizon}
+        onChange={(h) => onChange({ horizon: h })}
+      />
     </PipelinePiece>
   );
 }

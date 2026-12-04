@@ -80,6 +80,37 @@ def _safe_sharpe(
         return -1.0
 
 
+def _return_moments(returns: np.ndarray) -> tuple:
+    """
+    Asimetría y curtosis (raw, no excess) de una serie de retornos de estrategia.
+
+    Mismos estadísticos que usa data_pipeline/ml/hpo.py para alimentar
+    deflated_sharpe_ratio() — factorizados aquí para no duplicarlos 4 veces.
+    """
+    std = returns.std(ddof=1)
+    if std <= 1e-10:
+        return 0.0, 3.0
+    skew = float(np.nan_to_num(np.mean((returns - returns.mean()) ** 3) / std ** 3))
+    kurt = float(np.mean((returns - returns.mean()) ** 4) / std ** 4)
+    return skew, kurt
+
+
+def _record_dsr_attrs(trial: Any, all_returns: List[np.ndarray]) -> None:
+    """
+    Guarda returns_skew/returns_kurt/n_val_observations como user_attrs del
+    trial — insumos que data_pipeline/ml/run_optuna_study.py necesita al
+    cierre del estudio para calcular el Deflated Sharpe Ratio (OPT-04, misma
+    fórmula que data_pipeline/ml/metrics_sharpe.deflated_sharpe_ratio).
+    """
+    if not all_returns:
+        return
+    concat = np.concatenate(all_returns)
+    skew, kurt = _return_moments(concat)
+    trial.set_user_attr("returns_skew", skew)
+    trial.set_user_attr("returns_kurt", kurt)
+    trial.set_user_attr("n_val_observations", int(len(concat)))
+
+
 # =========================================================================== #
 # Espacios de parámetros                                                        #
 # =========================================================================== #
@@ -137,6 +168,7 @@ def objective_xgboost_regressor(
     params = _suggest_xgb_params(trial)
     tscv = _build_tscv(horizon_days)
     sharpes: List[float] = []
+    all_returns: List[np.ndarray] = []
 
     for fold_tr_idx, fold_val_idx in tscv.split(X_train):
         X_tr  = X_train.iloc[fold_tr_idx]
@@ -152,6 +184,8 @@ def objective_xgboost_regressor(
             model.fit(X_tr, y_tr)
             y_pred = model.predict(X_val)
             sharpes.append(_safe_sharpe(y_val.values, y_pred, horizon_days, annualization_factor))
+            position = np.clip(y_pred, -1.0, 1.0)
+            all_returns.append(position * y_val.values)
         except Exception as exc:
             logger.debug("Trial %d XGB-reg fold error: %s", trial.number, exc)
             continue
@@ -160,6 +194,7 @@ def objective_xgboost_regressor(
         return -1.0
 
     result = float(np.mean(sharpes))
+    _record_dsr_attrs(trial, all_returns)
     logger.debug(
         "Trial %d XGB-reg h=%d: sharpes=%s mean=%.4f",
         trial.number, horizon_days,
@@ -196,6 +231,7 @@ def objective_xgboost_classifier(
     params = _suggest_xgb_params(trial)
     tscv = _build_tscv(horizon_days)
     sharpes: List[float] = []
+    all_returns: List[np.ndarray] = []
 
     # Para clasificación binarizamos aquí (>0 → 1) si y_train es continuo
     y_bin = (y_train > 0).astype(int) if y_train.dtype != int else y_train
@@ -222,6 +258,7 @@ def objective_xgboost_classifier(
             # Señal binaria: long si proba > 0.5
             signal = (proba > 0.5).astype(float)
             sharpes.append(_safe_sharpe(y_val.values, signal, horizon_days, annualization_factor))
+            all_returns.append(signal * y_val.values)
         except Exception as exc:
             logger.debug("Trial %d XGB-clf fold error: %s", trial.number, exc)
             continue
@@ -229,7 +266,9 @@ def objective_xgboost_classifier(
     if not sharpes:
         return -1.0
 
-    return float(np.mean(sharpes))
+    result = float(np.mean(sharpes))
+    _record_dsr_attrs(trial, all_returns)
+    return result
 
 
 # =========================================================================== #
@@ -257,6 +296,7 @@ def objective_random_forest_regressor(
     params = _suggest_rf_params(trial)
     tscv = _build_tscv(horizon_days)
     sharpes: List[float] = []
+    all_returns: List[np.ndarray] = []
 
     for fold_tr_idx, fold_val_idx in tscv.split(X_train):
         X_tr  = X_train.iloc[fold_tr_idx]
@@ -272,6 +312,8 @@ def objective_random_forest_regressor(
             model.fit(X_tr, y_tr)
             y_pred = model.predict(X_val)
             sharpes.append(_safe_sharpe(y_val.values, y_pred, horizon_days, annualization_factor))
+            position = np.clip(y_pred, -1.0, 1.0)
+            all_returns.append(position * y_val.values)
         except Exception as exc:
             logger.debug("Trial %d RF-reg fold error: %s", trial.number, exc)
             continue
@@ -279,7 +321,9 @@ def objective_random_forest_regressor(
     if not sharpes:
         return -1.0
 
-    return float(np.mean(sharpes))
+    result = float(np.mean(sharpes))
+    _record_dsr_attrs(trial, all_returns)
+    return result
 
 
 # =========================================================================== #
@@ -307,6 +351,7 @@ def objective_random_forest_classifier(
     params = _suggest_rf_params(trial)
     tscv = _build_tscv(horizon_days)
     sharpes: List[float] = []
+    all_returns: List[np.ndarray] = []
 
     y_bin = (y_train > 0).astype(int) if y_train.dtype != int else y_train
 
@@ -328,6 +373,7 @@ def objective_random_forest_classifier(
             proba = model.predict_proba(X_val)[:, 1]
             signal = (proba > 0.5).astype(float)
             sharpes.append(_safe_sharpe(y_val.values, signal, horizon_days, annualization_factor))
+            all_returns.append(signal * y_val.values)
         except Exception as exc:
             logger.debug("Trial %d RF-clf fold error: %s", trial.number, exc)
             continue
@@ -335,7 +381,9 @@ def objective_random_forest_classifier(
     if not sharpes:
         return -1.0
 
-    return float(np.mean(sharpes))
+    result = float(np.mean(sharpes))
+    _record_dsr_attrs(trial, all_returns)
+    return result
 
 
 # =========================================================================== #

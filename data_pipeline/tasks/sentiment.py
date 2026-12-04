@@ -411,12 +411,11 @@ def fetch_vix_data(
     -------
     pd.DataFrame
         Columna ``vix_close`` (float). Índice ``DatetimeIndex`` con nombre
-        ``"date"``. Vacío si no hay datos nuevos que descargar.
-
-    Raises
-    ------
-    RuntimeError
-        Si ``fredapi`` lanza cualquier excepción al llamar a ``get_series``.
+        ``"date"``. Vacío si no hay datos nuevos que descargar, o si
+        ``fredapi`` lanza cualquier excepción al llamar a ``get_series``
+        (fallo best-effort: se loguea un warning y se devuelve un
+        DataFrame vacío en vez de propagar la excepción, para que un mal
+        día de FRED no tumbe el pipeline entero).
     """
     # 1. Resolver rango de fechas
     existing = [d for d in last_dates.values() if d is not None]
@@ -693,6 +692,7 @@ def merge_sentiment(
     featured_data: Dict[str, pd.DataFrame],
     vix_data: pd.DataFrame,
     news_data: pd.DataFrame,
+    db_url: Optional[str] = None,
 ) -> Dict[str, pd.DataFrame]:
     """Combina las señales de sentimiento con el dict de features por ticker.
 
@@ -719,6 +719,17 @@ def merge_sentiment(
     news_data:
         Salida de ``fetch_news_sentiment``. Columnas ``news_sentiment_score``
         y ``news_article_count``.
+    db_url:
+        Si se pasa, ancla el rolling z-score de ``vix_sentiment`` contra el
+        histórico real de ``market_features.vix_close`` (mismo patrón que
+        ``compute_vix_features`` / ``macro_features._fetch_vix_context``),
+        en vez de calcularlo solo sobre las filas del lote actual.
+        Necesario porque con lotes pequeños (cron diario, INGEST_LOOKBACK_DAYS
+        días) ``rolling(VIX_SENTIMENT_WINDOW, min_periods=30)`` nunca alcanza
+        ``min_periods`` si solo ve el lote — ``vix_sentiment`` saldría NaN
+        siempre, con independencia de que ``vix_close`` esté bien.
+        ``None`` (por defecto) conserva el comportamiento anterior — usado
+        por los tests unitarios, que ya pasan lotes sintéticos de ≥50 filas.
 
     Returns
     -------
@@ -729,6 +740,11 @@ def merge_sentiment(
     if vix_data.empty and news_data.empty:
         logger.info("No sentiment data to merge — featured_data sin cambios.")
         return featured_data
+
+    vix_ctx: Dict[str, pd.Series] = {}
+    if db_url:
+        from data_pipeline.tasks.macro_features import _fetch_vix_context  # noqa: PLC0415
+        vix_ctx = _fetch_vix_context(db_url, list(featured_data.keys()))
 
     for ticker, df in featured_data.items():
         if df.empty:
@@ -754,18 +770,31 @@ def merge_sentiment(
         # La versión correcta usa .where(rolling_std.ne(0), 0.0):
         # solo las filas donde std==0 reciben vix_sentiment=0;
         # los NaN legítimos del período de calentamiento permanecen NULL.
-        rolling_mean = merged["vix_close"].rolling(
-            VIX_SENTIMENT_WINDOW, min_periods=30
-        ).mean()
-        rolling_std = merged["vix_close"].rolling(
-            VIX_SENTIMENT_WINDOW, min_periods=30
-        ).std()
+        #
+        # F-INGEST-1: el rolling se calcula sobre `combined_vix` (contexto de
+        # BD + lote actual), no solo sobre `merged["vix_close"]` — igual que
+        # compute_vix_features. Sin esto, con lotes de pocas filas nunca se
+        # alcanza min_periods=30 y vix_sentiment sale NaN siempre.
+        ctx_vix = vix_ctx.get(ticker, pd.Series(dtype=float))
+        if not ctx_vix.empty:
+            combined_vix = (
+                pd.concat([ctx_vix, merged["vix_close"]])
+                .sort_index()
+            )
+            combined_vix = combined_vix[~combined_vix.index.duplicated(keep="last")]
+        else:
+            combined_vix = merged["vix_close"]
 
-        vix_z = -(merged["vix_close"] - rolling_mean) / rolling_std
+        rolling_mean = combined_vix.rolling(VIX_SENTIMENT_WINDOW, min_periods=30).mean()
+        rolling_std  = combined_vix.rolling(VIX_SENTIMENT_WINDOW, min_periods=30).std()
+
+        vix_z = -(combined_vix - rolling_mean) / rolling_std
         # Solo donde std==0 el z-score es indefinido → sustituir por 0.0
         # Los NaN del período de calentamiento NO se tocan.
         vix_z = vix_z.where(rolling_std.ne(0), 0.0)
-        merged["vix_sentiment"] = vix_z.clip(-VIX_SENTIMENT_CLAMP, VIX_SENTIMENT_CLAMP)
+        merged["vix_sentiment"] = (
+            vix_z.clip(-VIX_SENTIMENT_CLAMP, VIX_SENTIMENT_CLAMP).reindex(merged.index)
+        )
 
         # ── Noticias: join + ffill ─────────────────────────────────────
         if not news_data.empty:

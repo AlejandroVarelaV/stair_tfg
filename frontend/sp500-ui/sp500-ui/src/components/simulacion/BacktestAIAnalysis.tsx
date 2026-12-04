@@ -1,10 +1,15 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
+import { usePathname, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { Sparkles, RefreshCw, AlertCircle, Bot } from "lucide-react";
 import { analyzeBacktest } from "@/lib/api/hooks";
 import type { BacktestResponse } from "@/lib/api/types";
+import { isUnauthorized, getRateLimitInfo, apiErrorMessage } from "@/lib/api/client";
+import { isEmailNotVerified } from "@/lib/auth/api";
+import { headlineReturn } from "@/lib/utils/headline-return";
 
 interface Props {
   result: BacktestResponse;
@@ -12,6 +17,8 @@ interface Props {
   modelName?: string | null;
   horizon?: number | null;
   locale?: string;
+  /** Resultado de ejemplo (anónimos): el análisis queda deshabilitado. */
+  disabled?: boolean;
 }
 
 export function BacktestAIAnalysis({
@@ -20,14 +27,37 @@ export function BacktestAIAnalysis({
   modelName,
   horizon,
   locale = "es",
+  disabled = false,
 }: Props) {
-  const t = useTranslations("simulacion.aiAnalysis");
+  const t     = useTranslations("simulacion.aiAnalysis");
+  const tAuth = useTranslations("auth.gate");
+  const tRate = useTranslations("common.rateLimit");
+  const pathname = usePathname();
+  const searchP  = useSearchParams();
   const [isLoading, setIsLoading]     = useState(false);
-  const [error, setError]             = useState<string | null>(null);
+  // Error crudo (típicamente ApiError), no un string ya formateado — igual
+  // que useBacktestRun, para poder distinguir 401/403/429 de un fallo
+  // genérico (ver isUnauthorized/isEmailNotVerified/getRateLimitInfo).
+  const [error, setError]             = useState<unknown>(null);
   const [summary, setSummary]         = useState<string | null>(null);
   const [hasAnalyzed, setHasAnalyzed] = useState(false);
 
+  // El bloqueo proactivo para anónimos vive en BacktestPanel (modo demo →
+  // disabled). Aquí se sigue reaccionando al 401/403 real del backend como
+  // red de seguridad (sesión caducada tras cargar el resultado).
+  const redirectQS     = searchP.toString();
+  const redirectTarget = `${pathname}${redirectQS ? `?${redirectQS}` : ""}`;
+  const loginHref  = `/${locale}/login?redirect=${encodeURIComponent(redirectTarget)}`;
+  const verifyHref = `/${locale}/verificar?redirect=${encodeURIComponent(redirectTarget)}`;
+
+  const rateLimit = getRateLimitInfo(error);
+  const hoursUntilReset =
+    rateLimit?.retryAfterSeconds != null
+      ? Math.max(1, Math.ceil(rateLimit.retryAfterSeconds / 3600))
+      : null;
+
   async function handleAnalyze() {
+    if (disabled) return;
     setIsLoading(true);
     setError(null);
 
@@ -51,7 +81,9 @@ export function BacktestAIAnalysis({
         start_date:                  curve[0]?.date ?? "",
         end_date:                    curve[curve.length - 1]?.date ?? "",
         tax_regime:                  result.tax_regime,
-        cagr:                        result.metrics.annualized_return,
+        // MWR si hubo aportaciones, anualizada si no — misma cifra titular
+        // que enseña BacktestMetricsCard.
+        cagr:                        headlineReturn(result).value,
         sharpe:                      result.metrics.sharpe_ratio,
         max_drawdown:                result.metrics.max_drawdown,
         total_return:                result.metrics.total_return,
@@ -74,9 +106,7 @@ export function BacktestAIAnalysis({
       setSummary(res.summary);
       setHasAnalyzed(true);
     } catch (err: unknown) {
-      const msg =
-        err instanceof Error ? err.message : t("error");
-      setError(msg);
+      setError(err);
     } finally {
       setIsLoading(false);
     }
@@ -87,7 +117,7 @@ export function BacktestAIAnalysis({
       {/* Botón principal */}
       <button
         onClick={handleAnalyze}
-        disabled={isLoading}
+        disabled={isLoading || disabled}
         className={[
           "flex items-center gap-2 px-4 py-2 rounded-md text-sm font-ui font-semibold",
           "border border-[var(--accent)] text-[var(--accent)]",
@@ -108,11 +138,50 @@ export function BacktestAIAnalysis({
           : t("analyzeButton")}
       </button>
 
-      {/* Error */}
-      {error && !isLoading && (
+      {disabled && (
+        <p className="text-xs font-ui text-[var(--text-muted)]">{t("demoDisabled")}</p>
+      )}
+
+      {/* Error — clasificado por status/detail, igual que OptimizationPanel */}
+      {!!error && !isLoading && isUnauthorized(error) && (
+        <div className="flex items-start gap-2 px-3 py-2 rounded-md bg-[rgba(59,130,246,0.08)] border border-blue-500/30 text-[var(--text-muted)] text-sm font-ui">
+          <AlertCircle size={14} className="mt-0.5 shrink-0" />
+          <span>
+            {tAuth("aiAnalysisMsg")}{" "}
+            <Link href={loginHref} className="font-semibold text-[var(--accent)] hover:underline">
+              {tAuth("loginCta")}
+            </Link>
+          </span>
+        </div>
+      )}
+
+      {!!error && !isLoading && isEmailNotVerified(error) && (
+        <div className="flex items-start gap-2 px-3 py-2 rounded-md bg-[rgba(59,130,246,0.08)] border border-blue-500/30 text-[var(--text-muted)] text-sm font-ui">
+          <AlertCircle size={14} className="mt-0.5 shrink-0" />
+          <span>
+            {tAuth("emailVerificationMsg")}{" "}
+            <Link href={verifyHref} className="font-semibold text-[var(--accent)] hover:underline">
+              {tAuth("verifyEmailCta")}
+            </Link>
+          </span>
+        </div>
+      )}
+
+      {!!error && !isLoading && rateLimit && (
+        <div className="flex items-start gap-2 px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/30 text-amber-400 text-sm font-ui">
+          <AlertCircle size={14} className="mt-0.5 shrink-0" />
+          <span>
+            {rateLimit.reason === "daily_quota_exceeded"
+              ? tRate("dailyQuotaMsg", { hours: hoursUntilReset ?? "?" })
+              : tRate("busyMsg")}
+          </span>
+        </div>
+      )}
+
+      {!!error && !isLoading && !isUnauthorized(error) && !isEmailNotVerified(error) && !rateLimit && (
         <div className="flex items-start gap-2 px-3 py-2 rounded-md bg-red-500/10 border border-red-500/30 text-red-400 text-sm font-ui">
           <AlertCircle size={14} className="mt-0.5 shrink-0" />
-          <span>{error}</span>
+          <span>{apiErrorMessage(error, t("error"))}</span>
         </div>
       )}
 

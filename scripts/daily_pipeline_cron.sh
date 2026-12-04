@@ -5,14 +5,14 @@
 # Ejecuta el pipeline via Docker, verifica la BD, notifica por Telegram
 # y hace ping a healthchecks.io para monitorización de disponibilidad.
 #
-# REQUISITOS previos en /home/stair/stair/.env:
+# REQUISITOS previos en $HOME/stair/.env:
 #   TELEGRAM_BOT_TOKEN=<token del bot>
 #   TELEGRAM_CHAT_ID=<chat o canal destino>
 #   HEALTHCHECK_URL=<URL base del check, sin /start ni /fail>
 #
 # INSTALAR EN CRON (ejemplo: 22:00 UTC, tras cierre NYSE, días laborables):
-#   0 22 * * 1-5 /home/stair/stair/scripts/daily_pipeline_cron.sh \
-#                >> /home/stair/stair/logs/cron.log 2>&1
+#   0 22 * * 1-5 $HOME/stair/scripts/daily_pipeline_cron.sh \
+#                >> $HOME/stair/logs/cron.log 2>&1
 #
 # PROBAR MANUALMENTE (ver sección al final del fichero).
 
@@ -24,8 +24,8 @@ set -uo pipefail
 # ──────────────────────────────────────────────────────────────────────────────
 # VARIABLES GLOBALES
 # ──────────────────────────────────────────────────────────────────────────────
-ENV_FILE="/home/stair/stair/.env"
-LOG_DIR="/home/stair/stair/logs"
+ENV_FILE="$HOME/stair/.env"
+LOG_DIR="$HOME/stair/logs"
 TIMESTAMP=$(date -u +%Y%m%d_%H%M%S)
 LOG_FILE="${LOG_DIR}/pipeline_${TIMESTAMP}.log"
 
@@ -39,7 +39,7 @@ LOG_RETENTION_DAYS=30
 MAX_DATE_LAG_DAYS=4
 
 # ──────────────────────────────────────────────────────────────────────────────
-# CARGAR CREDENCIALES desde /home/stair/stair/.env
+# CARGAR CREDENCIALES desde $HOME/stair/.env
 # Solo extraemos las 3 vars de notificación; no sourciamos el .env completo
 # para evitar contaminar el entorno del script con DATABASE_URL u otras.
 # ──────────────────────────────────────────────────────────────────────────────
@@ -107,7 +107,7 @@ echo "[$(date -u '+%Y-%m-%d %H:%M:%S UTC')] Lanzando pipeline via Docker..." \
     | tee -a "$LOG_FILE"
 
 docker exec \
-    --env-file /home/stair/stair/.env \
+    --env-file $HOME/stair/.env \
     -e PREFECT_API_URL="" \
     "$DOCKER_BACKEND" \
     sh -c 'python -m data_pipeline.flows.daily_pipeline --db-url "$DATABASE_URL"' \
@@ -163,12 +163,40 @@ if [[ -n "$DB_RAW" ]]; then
 fi
 
 # ──────────────────────────────────────────────────────────────────────────────
+# VERIFICACIÓN: target_direction de la fila ANTERIOR a la última
+# La fila de HOY (ULTIMA_FECHA) legítimamente no tiene target_direction todavía
+# (necesita el log_return de mañana — shift(-1) en features.py — que no existe
+# hasta la próxima corrida). No se comprueba. La fila de AYER SÍ debería haberse
+# rellenado ya (esta corrida reprocesa varios días hacia atrás — ver
+# INGEST_LOOKBACK_DAYS en daily_pipeline.py); si sigue en NaN, el reprocesado
+# hacia atrás no está funcionando y es un fallo real, no un aviso.
+# ──────────────────────────────────────────────────────────────────────────────
+TARGET_DIR_PREV_FECHA=""
+TARGET_DIR_PREV=""
+if [[ -n "$ULTIMA_FECHA" ]]; then
+    TD_RAW=$(docker exec "$DOCKER_POSTGRES" psql \
+        -U "$DB_USER" -d "$DB_NAME" \
+        -t -A \
+        -c "SELECT date, target_direction
+            FROM market_features
+            WHERE ticker='SPY' AND date < '${ULTIMA_FECHA}'
+            ORDER BY date DESC
+            LIMIT 1;" \
+        2>/dev/null || true)
+    if [[ -n "$TD_RAW" ]]; then
+        IFS='|' read -r TARGET_DIR_PREV_FECHA TARGET_DIR_PREV <<< "$TD_RAW"
+    fi
+fi
+
+# ──────────────────────────────────────────────────────────────────────────────
 # CRITERIO DE ÉXITO CRÍTICO
 # El pipeline se considera válido si:
 #   1. exit code == 0
 #   2. El flow Prefect NO marcó Failed (y si hay señal explícita, está Completed)
 #   3. adj_close no es nulo/vacío (hay precio)
 #   4. La fecha es reciente (≤ MAX_DATE_LAG_DAYS días — tolera festivos/fines semana)
+#   5. target_direction de la fila anterior a la última no es NULL/NaN
+#      (si esa fila existe todavía — ver bloque de verificación arriba)
 # ──────────────────────────────────────────────────────────────────────────────
 FALLO=false
 MOTIVOS_FALLO=()
@@ -189,6 +217,15 @@ if [[ -z "$ADJ_CLOSE" || "$ADJ_CLOSE" == "NULL" ]]; then
         MOTIVOS_FALLO+=("BD inaccesible o sin datos")
     else
         MOTIVOS_FALLO+=("adj_close=NULL")
+    fi
+fi
+
+# target_direction NaN en la fila de AYER: fallo real (ver comentario arriba).
+# Solo se evalúa si esa fila existe (BD con <2 filas → nada que comprobar aún).
+if [[ -n "$TARGET_DIR_PREV_FECHA" ]]; then
+    if [[ -z "$TARGET_DIR_PREV" || "$TARGET_DIR_PREV" == "NULL" || "$TARGET_DIR_PREV" == "NaN" ]]; then
+        FALLO=true
+        MOTIVOS_FALLO+=("target_direction NaN en ${TARGET_DIR_PREV_FECHA}")
     fi
 fi
 
@@ -219,23 +256,30 @@ fi
 # DEGRADACIÓN (informativo)
 # Columnas best-effort que pueden ser NULL sin invalidar el pipeline.
 # Se reportan en Telegram como aviso pero no afectan al exit code.
-# VIX y News deberían estar disponibles el mismo día → su ausencia SÍ dispara
-# el aviso ⚠️. Macro (yield_spread_10y3m, FRED) se publica con 1-2 días de
-# retraso de forma habitual → su ausencia es ESPERADA, no se cuenta como
-# degradación; solo se informa su estado en el mensaje (ver MACRO_INFO).
+# VIX y News deberían estar disponibles el mismo día → su ausencia dispara
+# el aviso ⚠️. Macro (yield_spread_10y3m, FRED) se trató antes como
+# puramente informativo (nunca entraba en NULLS[]) asumiendo que su retraso
+# de 1-2 días era "esperado" — ese supuesto es justo lo que escondió durante
+# semanas el bug real de N1/N2/N3 (serie mensual mal configurada, excepción
+# tragada, UPSERT que borraba el valor bueno anterior) detrás de un mensaje
+# "✅ OK" que nunca mencionaba el problema. Macro entra ahora en NULLS[]
+# igual que VIX/News: sigue sin ser fallo duro (EXIT_CODE sigue en 0), pero
+# ya no puede quedar invisible dentro de un envío marcado como éxito total.
+# [N4-3] Un umbral de fallo duro por racha de días NULL queda pendiente a
+# propósito: con N2/N3 recién desplegados aún no sabemos cuál es el
+# comportamiento "normal" — se revisará con ~1 mes de datos reales delante.
 # ──────────────────────────────────────────────────────────────────────────────
 NULLS=()
 # psql -t -A devuelve cadena vacía "" para NULL y el valor numérico para datos reales.
 # Un news_sentiment_score=0.0 legítimo llega como "0.0" (no vacío) → no se marca NULL.
 # La guarda "== NULL" es defensiva por si algún driver devolviera la cadena literal "NULL".
-[[ -z "$VIX"   || "$VIX"   == "NULL" ]] && NULLS+=("VIX")
-[[ -z "$NEWS"  || "$NEWS"  == "NULL" ]] && NULLS+=("News")
-
-if [[ -z "$MACRO" || "$MACRO" == "NULL" ]]; then
-    MACRO_INFO="pendiente (FRED)"
-else
-    MACRO_INFO="ok"
-fi
+# La guarda "== NaN" es la que importa de verdad: estas columnas son DOUBLE
+# PRECISION y un NaN de coma flotante NO es NULL en Postgres — psql lo imprime
+# literalmente como "NaN", así que sin esta comprobación el script llevaba
+# siete semanas leyendo la columna con datos rotos y reportando ✅.
+[[ -z "$VIX"   || "$VIX"   == "NULL" || "$VIX"   == "NaN" ]] && NULLS+=("VIX")
+[[ -z "$NEWS"  || "$NEWS"  == "NULL" || "$NEWS"  == "NaN" ]] && NULLS+=("News")
+[[ -z "$MACRO" || "$MACRO" == "NULL" || "$MACRO" == "NaN" ]] && NULLS+=("Macro")
 
 # ──────────────────────────────────────────────────────────────────────────────
 # DECIDIR Y NOTIFICAR
@@ -246,14 +290,14 @@ if [[ "$FALLO" == false ]]; then
     curl -s -o /dev/null -m 10 "$HEALTHCHECK_URL" || true
 
     if [[ ${#NULLS[@]} -eq 0 ]]; then
-        # ── ÉXITO TOTAL ── (VIX y News ok; Macro va como info, no como aviso) ──
-        MENSAJE="✅ STAIR pipeline OK — ${ULTIMA_FECHA}. Precio: ${ADJ_CLOSE}, VIX: ok, News: ok, Macro: ${MACRO_INFO}."
-        echo "[OK] Éxito total (Macro: ${MACRO_INFO})." | tee -a "$LOG_FILE"
+        # ── ÉXITO TOTAL ── (VIX, News y Macro ok) ────────────────────────────
+        MENSAJE="✅ STAIR pipeline OK — ${ULTIMA_FECHA}. Precio: ${ADJ_CLOSE}, VIX: ok, News: ok, Macro: ok."
+        echo "[OK] Éxito total." | tee -a "$LOG_FILE"
     else
-        # ── ÉXITO CON DEGRADACIÓN ── (VIX o News ausentes) ──────────────────────
+        # ── ÉXITO CON DEGRADACIÓN ── (VIX, News y/o Macro ausentes) ──────────
         NULLS_STR=$(IFS=', '; echo "${NULLS[*]+"${NULLS[*]}"}")
-        MENSAJE="⚠️ STAIR pipeline OK con avisos — ${ULTIMA_FECHA}. Precio: ${ADJ_CLOSE}. Fallos: ${NULLS_STR}. Macro: ${MACRO_INFO}."
-        echo "[AVISO] Éxito con degradación: ${NULLS_STR} (Macro: ${MACRO_INFO})" | tee -a "$LOG_FILE"
+        MENSAJE="⚠️ STAIR pipeline OK con avisos — ${ULTIMA_FECHA}. Precio: ${ADJ_CLOSE}. Fallos: ${NULLS_STR}."
+        echo "[AVISO] Éxito con degradación: ${NULLS_STR}" | tee -a "$LOG_FILE"
     fi
 
     EXIT_CODE=0
@@ -292,30 +336,30 @@ exit $EXIT_CODE
 # ══════════════════════════════════════════════════════════════════════════════
 #
 # 1. COPIAR EL SCRIPT AL DROPLET:
-#      scp scripts/daily_pipeline_cron.sh avarela@<ip-droplet>:/home/stair/stair/scripts/
-#      ssh avarela@<ip-droplet> "chmod +x /home/stair/stair/scripts/daily_pipeline_cron.sh"
+#      scp scripts/daily_pipeline_cron.sh <user>@<ip-droplet>:$HOME/stair/scripts/
+#      ssh <user>@<ip-droplet> "chmod +x $HOME/stair/scripts/daily_pipeline_cron.sh"
 #
 # 2. AÑADIR LAS CREDENCIALES AL .env DEL DROPLET (solo la primera vez):
-#      ssh avarela@<ip-droplet>
-#      echo 'TELEGRAM_BOT_TOKEN=<tu-token>'  >> /home/stair/stair/.env
-#      echo 'TELEGRAM_CHAT_ID=<tu-chat-id>'  >> /home/stair/stair/.env
-#      echo 'HEALTHCHECK_URL=<url-sin-barra-final>' >> /home/stair/stair/.env
+#      ssh <user>@<ip-droplet>
+#      echo 'TELEGRAM_BOT_TOKEN=<tu-token>'  >> $HOME/stair/.env
+#      echo 'TELEGRAM_CHAT_ID=<tu-chat-id>'  >> $HOME/stair/.env
+#      echo 'HEALTHCHECK_URL=<url-sin-barra-final>' >> $HOME/stair/.env
 #
 # 3. VERIFICAR QUE LA CARGA DE CREDENCIALES FUNCIONA (sin ejecutar el pipeline):
 #      grep -E '^(TELEGRAM_BOT_TOKEN|TELEGRAM_CHAT_ID|HEALTHCHECK_URL)=' \
-#          /home/stair/stair/.env
+#          $HOME/stair/.env
 #
 # 4. DRY-RUN DEL SCRIPT COMPLETO (ejecuta pipeline real, observa salida):
-#      /home/stair/stair/scripts/daily_pipeline_cron.sh
+#      $HOME/stair/scripts/daily_pipeline_cron.sh
 #      # Deberías ver:
 #      #   - Mensajes de progreso en stdout
-#      #   - Log en /home/stair/stair/logs/pipeline_YYYYMMDD_HHMMSS.log
+#      #   - Log en $HOME/stair/logs/pipeline_YYYYMMDD_HHMMSS.log
 #      #   - Mensaje en Telegram
 #      #   - Pings en el dashboard de healthchecks.io
 #
 # 5. VERIFICAR EL LOG GENERADO:
-#      ls -lh /home/stair/stair/logs/pipeline_*.log | tail -3
-#      tail -30 /home/stair/stair/logs/pipeline_<timestamp>.log
+#      ls -lh $HOME/stair/logs/pipeline_*.log | tail -3
+#      tail -30 $HOME/stair/logs/pipeline_<timestamp>.log
 #
 # 6. COMPROBAR EL EXIT CODE:
 #      echo $?    # 0 = éxito, 1 = fallo
@@ -323,7 +367,7 @@ exit $EXIT_CODE
 # 7. INSTALAR EN CRON (solo cuando el dry-run sea satisfactorio):
 #      crontab -e
 #      # Añadir (22:00 UTC, tras cierre NYSE, lunes a viernes):
-#      0 22 * * 1-5 /home/stair/stair/scripts/daily_pipeline_cron.sh >> /home/stair/stair/logs/cron.log 2>&1
+#      0 22 * * 1-5 $HOME/stair/scripts/daily_pipeline_cron.sh >> $HOME/stair/logs/cron.log 2>&1
 #
 # NOTA: si el mercado no abrió ese día (festivo US), el pipeline correrá pero
 # no habrá datos nuevos. El script lo acepta si la última fecha tiene ≤4 días

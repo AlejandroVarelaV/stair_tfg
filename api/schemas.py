@@ -27,7 +27,9 @@ from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 
+# =========================================================================== #
 # Enumeraciones como literales tipados                                          #
+# =========================================================================== #
 
 VALID_GRANULARITIES = ("daily", "weekly", "monthly")
 VALID_TASK_TYPES    = ("regression", "classification")
@@ -38,7 +40,9 @@ VALID_MODEL_NAMES   = (
 )
 
 
+# =========================================================================== #
 # Schemas compartidos (usados en múltiples routers)                            #
+# =========================================================================== #
 
 
 class FoldMetrics(BaseModel):
@@ -74,7 +78,9 @@ class OOSMetrics(BaseModel):
     mcc:          Optional[float] = Field(None, description="Matthews Correlation Coefficient [-1,1] (clasificación).")
 
 
+# =========================================================================== #
 # /api/v1/predictions/{ticker} — Combined regression + classification          #
+# =========================================================================== #
 
 
 class RegressionPrediction(BaseModel):
@@ -147,7 +153,9 @@ class CombinedPredictionResponse(BaseModel):
     classification:   ClassificationPrediction
 
 
+# =========================================================================== #
 # /api/v1/predictions                                                           #
+# =========================================================================== #
 
 
 class PredictionResponse(BaseModel):
@@ -233,7 +241,47 @@ class ForwardPredictionResponse(BaseModel):
     steps: List[ForwardPredictionStep]
 
 
+class ModelPredictionRequest(BaseModel):
+    """Body de POST /api/v1/predictions/model."""
+    model_run_id: int = Field(description="id de model_runs a usar para la predicción.")
+
+
+class ModelRunPrediction(BaseModel):
+    """Predicción puntual al horizonte nativo del modelo."""
+    log_return:  float = Field(description="Log-retorno predicho (o P(subida) si el modelo es de clasificación).")
+    horizon:     int   = Field(description="Horizonte del modelo (1, 5 o 21).")
+    target_date: date  = Field(description="as_of_date + horizon días hábiles.")
+    as_of_date:  date  = Field(description="Última fecha con datos disponibles usada para predecir.")
+
+
+class ModelRunInfo(BaseModel):
+    """Metadata del model_run usado, para mostrar en el detalle de la predicción."""
+    model_run_id:           int
+    model_name:             str
+    granularity:            str
+    horizon:                int
+    owner:                  str             = Field(description="'self' (privado del usuario actual) o 'public'.")
+    optuna_dsr:              Optional[float] = Field(None, description="Deflated Sharpe Ratio heredado del optimize, si lo hay.")
+    source_optimize_job_id: Optional[int]    = None
+
+
+class ModelPredictionResponse(BaseModel):
+    """Respuesta de POST /api/v1/predictions/model."""
+    prediction:  ModelRunPrediction
+    history:     List[PriceBar]
+    model_info:  ModelRunInfo
+    dsr_warning: str = Field(
+        description=(
+            "Advierte que optuna_dsr (Deflated Sharpe Ratio, Bailey & López de Prado) "
+            "mide robustez de la optimización in-sample, no OOS; o indica que el "
+            "modelo no tiene DSR asociado (sin optimización previa)."
+        )
+    )
+
+
+# =========================================================================== #
 # /api/v1/models                                                                #
+# =========================================================================== #
 
 
 class ModelInfo(BaseModel):
@@ -326,6 +374,12 @@ class RetrainRequest(BaseModel):
                     "Se aplican DESPUÉS de HPO si use_hpo=True (permiten override puntual). "
                     "Si use_hpo=False, se usan directamente como hiperparámetros del modelo."
     )
+    optimize_job_id: Optional[int] = Field(
+        default=None,
+        description="Id de un job 'optimize' propio y ya 'done' del que heredar "
+                    "best_params y DSR (retrain caso B). Si se indica, 'params' se "
+                    "ignora — no se pueden combinar hiperparámetros manuales con herencia."
+    )
 
     @field_validator("model_name")
     @classmethod
@@ -378,7 +432,8 @@ class RetrainStatusResponse(BaseModel):
     model_name:   str
     ticker:       str
     status:       str = Field(
-        description="'queued' | 'running' | 'done' | 'error'"
+        description="'queued' | 'running' | 'done' | 'failed' | 'cancelled' "
+                    "— estado real de la tabla jobs, sin colapsar."
     )
     progress:     Optional[float] = Field(
         None, description="Progreso de 0.0 a 1.0 (None si no disponible)."
@@ -389,13 +444,30 @@ class RetrainStatusResponse(BaseModel):
                     "oos_metrics, model_path y n_train_samples."
     )
     error:        Optional[str] = Field(
-        None, description="Mensaje de error si status='error'."
+        None, description="Mensaje de error si status='failed'. Puede ir "
+                           "relleno con un texto neutro si status='cancelled', "
+                           "pero el cliente debe usar 'status', no este texto, "
+                           "para distinguir cancelado de fallo real."
     )
     started_at:   Optional[str] = None
     completed_at: Optional[str] = None
 
 
+class RetrainCancelResponse(BaseModel):
+    """
+    Respuesta a una solicitud de cancelación. La cancelación NO es
+    instantánea: esto confirma que se marcó cancel_requested, no que el job
+    ya terminó. Consulta GET /retrain/{job_id} para ver cuándo pasa a
+    status='error' (cancelled colapsa a 'error', igual que failed).
+    """
+    job_id:  str
+    status:  str = Field(description="'cancelled' (job aun no tomado, cancelado ya) o 'running' (cancelacion solicitada, pendiente de que el worker la recoja).")
+    message: str = Field(description="Mensaje informativo para mostrar al usuario.")
+
+
+# =========================================================================== #
 # Aportaciones periódicas con tramos                                           #
+# =========================================================================== #
 
 
 class ContributionTranche(BaseModel):
@@ -452,7 +524,9 @@ class PeriodicContributions(BaseModel):
         return v
 
 
+# =========================================================================== #
 # /api/v1/backtest                                                              #
+# =========================================================================== #
 
 
 class BacktestRequest(BaseModel):
@@ -552,13 +626,26 @@ class BacktestRequest(BaseModel):
     )
 
     # ── Parámetros de ModelSignalStrategy ───────────────────────────────────
+    # Rango ampliado a [-0.1, 1.0] para admitir umbrales de clasificación
+    # (P(subida) ∈ [0,1], e.g. 0.5, 0.7), además del rango de log-retorno
+    # usado en regresión (típicamente ±0.1). El backend interpreta el valor
+    # como log-retorno o como probabilidad según metadata.task_type del
+    # modelo cargado (ver _build_strategy / _load_model_predictions).
     buy_threshold: float = Field(
-        default=0.001, ge=-0.1, le=0.1,
-        description="Umbral de compra: compra si predicted_return > buy_threshold.",
+        default=0.001, ge=-0.1, le=1.0,
+        description=(
+            "Umbral de compra: para regresión, compra si predicted_return > "
+            "buy_threshold (log-retorno); para clasificación, compra si "
+            "P(subida) > buy_threshold (probabilidad ∈ [0,1])."
+        ),
     )
     sell_threshold: float = Field(
-        default=-0.001, ge=-0.1, le=0.1,
-        description="Umbral de venta: vende si predicted_return < sell_threshold.",
+        default=-0.001, ge=-0.1, le=1.0,
+        description=(
+            "Umbral de venta: para regresión, vende si predicted_return < "
+            "sell_threshold (log-retorno); para clasificación, vende/corto si "
+            "P(subida) < sell_threshold (probabilidad ∈ [0,1])."
+        ),
     )
 
     # ── Position sizing ──────────────────────────────────────────────────────
@@ -675,8 +762,22 @@ class BacktestMetrics(BaseModel):
     win_rate:            float = Field(description="% de operaciones ganadoras.")
     n_trades:            int   = Field(description="Número total de operaciones.")
     final_capital:       float = Field(description="Capital final en USD.")
-    benchmark_return:    float = Field(description="Retorno del benchmark (buy & hold SPY).")
-    alpha:               float = Field(description="Exceso de retorno sobre benchmark.")
+    benchmark_return:    Optional[float] = Field(
+        None,
+        description=(
+            "Retorno del benchmark (buy & hold, mismo activo y mismas "
+            "aportaciones que la estrategia). None si el benchmark no pudo "
+            "calcularse (ver logs del servidor) — nunca 0, que se "
+            "confundiría con un benchmark plano real."
+        ),
+    )
+    alpha:               Optional[float] = Field(
+        None,
+        description=(
+            "Exceso de retorno de la estrategia sobre el benchmark. None si "
+            "benchmark_return es None (no se puede calcular sin benchmark)."
+        ),
+    )
 
 
 class BacktestEquityPoint(BaseModel):
@@ -702,6 +803,14 @@ class BacktestResponse(BaseModel):
     horizon:        int
     start_date:     date
     end_date:       date
+    model_trained_at: Optional[str] = Field(
+        default=None,
+        description=(
+            "Timestamp ISO 8601 del entrenamiento del modelo usado (metadata."
+            "trained_at). Solo presente cuando strategy_name='model_signal'; "
+            "None para buy_and_hold/mean_reversion, que no usan un modelo ML."
+        ),
+    )
     metrics:        BacktestMetrics
     equity_curve:   List[BacktestEquityPoint]
     n_points:       int
@@ -820,7 +929,9 @@ class BacktestAnalysisResponse(BaseModel):
     locale:     str = Field(description="Idioma de la respuesta.")
 
 
+# =========================================================================== #
 # /api/v1/data                                                                  #
+# =========================================================================== #
 
 
 class PriceBar(BaseModel):
@@ -990,7 +1101,9 @@ class SentimentResponse(BaseModel):
     series: List[SentimentRow]
 
 
+# =========================================================================== #
 # /api/v1/data/stats                                                            #
+# =========================================================================== #
 
 
 class DescriptiveStats(BaseModel):
@@ -1070,7 +1183,9 @@ class StatisticalTestsResponse(BaseModel):
     outliers:                 OutliersResult
 
 
+# =========================================================================== #
 # /api/v1/models/{model_name}/feature-importance — SHAP                        #
+# =========================================================================== #
 
 
 class ShapFeature(BaseModel):
@@ -1112,7 +1227,9 @@ class ModelShapImportanceResponse(BaseModel):
     features:       List[ShapFeature]
 
 
+# =========================================================================== #
 # Schemas de rendimiento por periodo                                            #
+# =========================================================================== #
 
 
 class PeriodPerformanceItem(BaseModel):
@@ -1160,7 +1277,9 @@ class PerformanceByPeriodResponse(BaseModel):
     models:      List[ModelPeriodPerformance] = Field(description="Lista de modelos con sus métricas por periodo.")
 
 
+# =========================================================================== #
 # /api/v1/data/news                                                             #
+# =========================================================================== #
 
 
 class NewsItem(BaseModel):
@@ -1177,7 +1296,9 @@ class NewsItem(BaseModel):
     )
 
 
+# =========================================================================== #
 # Briefing diario                                                               #
+# =========================================================================== #
 
 
 class DailyBriefing(BaseModel):
@@ -1189,7 +1310,9 @@ class DailyBriefing(BaseModel):
     highlights:        Optional[List[str]]                         = Field(None, description="Titulares clave destacados.")
 
 
+# =========================================================================== #
 # /api/v1/data/constituents                                                     #
+# =========================================================================== #
 
 class ConstituentSentiment(BaseModel):
     """Empresa del índice con su sentimiento de noticias reciente."""
@@ -1213,7 +1336,9 @@ class ConstituentsResponse(BaseModel):
     constituents: List[ConstituentSentiment]
 
 
+# =========================================================================== #
 # Schemas de error                                                              #
+# =========================================================================== #
 
 
 class ErrorResponse(BaseModel):

@@ -20,7 +20,7 @@ costes configurables, usar los endpoints /api/v1/backtest/run con los parámetro
 commission_bps y slippage_bps, o la pestaña /predecir del frontend.
 
 Uso:
-    cd /home/stair/TFG/version_final
+    cd $HOME/TFG/version_final
     python scripts/snapshot_backtest_baseline.py
 
 Salida:

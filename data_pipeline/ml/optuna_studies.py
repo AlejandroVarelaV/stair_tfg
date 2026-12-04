@@ -13,6 +13,19 @@ DISEÑO:
 NOMENCLATURA:
   study_name = "{model_name}_{granularity}_{horizon}d_{task_type}"
   Ejemplo:    "xgboost_daily_5d_regression"
+
+AISLAMIENTO POR USUARIO (user_id opcional, ver ronda de arreglos Fase 3):
+  Si se pasa user_id, el nombre queda "{...}_u{user_id}" — un estudio Optuna
+  separado por usuario, que parte de cero (no hereda trials de otros
+  usuarios ni del estudio global sin sufijo). Con user_id=None (default) el
+  comportamiento es EXACTAMENTE el de antes: mismo estudio global sin
+  sufijo. Esto es intencional para no romper api/routers/optimization.py
+  (endpoint /optimize, orquestación propia con ThreadPoolExecutor) que
+  sigue llamando a estas funciones sin user_id y debe seguir usando los
+  estudios globales ya existentes sin cambios. Solo el path de
+  run_optuna_study.py (cola `jobs`, scripts/run_job_worker.py) pasa
+  user_id y por tanto usa estudios por-usuario. Los estudios globales
+  viejos quedan huérfanos intencionadamente: no se migran ni se borran.
 """
 
 from __future__ import annotations
@@ -29,6 +42,7 @@ def get_or_create_study(
     horizon: int,
     task_type: str,
     db_url: str,
+    user_id: Optional[int] = None,
 ) -> "optuna.Study":
     """
     Crea o recupera un estudio Optuna para el combo dado.
@@ -50,6 +64,10 @@ def get_or_create_study(
     db_url : str
         SQLAlchemy connection string al server PostgreSQL.
         El schema optuna_studies debe existir (migración 019).
+    user_id : int, opcional
+        Si se pasa, aísla el estudio a "{...}_u{user_id}" (parte de cero,
+        no comparte trials con otros usuarios ni con el estudio global).
+        None (default) preserva el nombre global sin sufijo.
 
     Returns
     -------
@@ -67,7 +85,7 @@ def get_or_create_study(
     from optuna.samplers import TPESampler  # noqa: PLC0415
     from optuna.storages import RDBStorage  # noqa: PLC0415
 
-    study_name = f"{model_name}_{granularity}_{horizon}d_{task_type}"
+    study_name = get_study_name(model_name, granularity, horizon, task_type, user_id=user_id)
 
     # Apuntar el storage al schema optuna_studies vía search_path.
     # El parámetro options=-c search_path=optuna_studies hace que las tablas
@@ -99,9 +117,17 @@ def get_study_name(
     granularity: str,
     horizon: int,
     task_type: str,
+    user_id: Optional[int] = None,
 ) -> str:
-    """Devuelve el nombre canónico de un estudio sin crear conexión a BD."""
-    return f"{model_name}_{granularity}_{horizon}d_{task_type}"
+    """Devuelve el nombre canónico de un estudio sin crear conexión a BD.
+
+    user_id=None (default) devuelve el nombre global sin sufijo, idéntico
+    al comportamiento previo. Con user_id, añade el sufijo "_u{user_id}".
+    """
+    base = f"{model_name}_{granularity}_{horizon}d_{task_type}"
+    if user_id is None:
+        return base
+    return f"{base}_u{user_id}"
 
 
 def get_best_params_from_study(
@@ -110,6 +136,7 @@ def get_best_params_from_study(
     horizon: int,
     task_type: str,
     db_url: str,
+    user_id: Optional[int] = None,
 ) -> Optional[dict]:
     """
     Recupera los mejores hiperparámetros de un estudio existente.
@@ -127,7 +154,7 @@ def get_best_params_from_study(
         import optuna  # noqa: PLC0415
         from optuna.storages import RDBStorage  # noqa: PLC0415
 
-        study_name = get_study_name(model_name, granularity, horizon, task_type)
+        study_name = get_study_name(model_name, granularity, horizon, task_type, user_id=user_id)
         storage_url = f"{db_url}?options=-c%20search_path%3Doptuna_studies"
         storage = RDBStorage(url=storage_url)
 
@@ -144,7 +171,7 @@ def get_best_params_from_study(
 
     except Exception as exc:
         logger.warning(
-            "No se pudo recuperar best_params del estudio '%s_%s_%dd_%s': %s",
-            model_name, granularity, horizon, task_type, exc,
+            "No se pudo recuperar best_params del estudio '%s_%s_%dd_%s' (user_id=%s): %s",
+            model_name, granularity, horizon, task_type, user_id, exc,
         )
         return None

@@ -41,8 +41,14 @@ docs/
 env.example
 env.example:Zone.Identifier
 .ssh_keys/
+# WSL añade el sufijo "Zone.Identifier" separado por DOS PUNTOS del nombre de
+# fichero, no por un punto — las dos líneas de arriba (con punto) nunca han
+# casado con nada real. Se dejan por inofensivas; las de abajo, con dos
+# puntos antes del sufijo, son las que casan con los ficheros reales de WSL.
 *.Zone.Identifier
 **/*.Zone.Identifier
+*:Zone.Identifier
+**/*:Zone.Identifier
 
 # ── Artefactos de deploy (mantener requirements.lock.txt) ────────────────────
 deploy/crear_VM

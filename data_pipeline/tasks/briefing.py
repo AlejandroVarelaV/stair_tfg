@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 # ── Constantes Groq ───────────────────────────────────────────────────────────
 
 GROQ_URL   = "https://api.groq.com/openai/v1/chat/completions"
-GROQ_MODEL = "llama-3.3-70b-versatile"
+GROQ_MODEL = "openai/gpt-oss-20b"
 
 _LOCALE_SYSTEM_PROMPTS: dict[str, str] = {
     "es": "Eres un analista financiero experto. Redacta el briefing en español.",

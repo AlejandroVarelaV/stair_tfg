@@ -22,3 +22,11 @@ export type { SkeletonVariant } from "./Skeleton";
 export { ErrorState } from "./ErrorState";
 export { EmptyState } from "./EmptyState";
 export { Footer } from "./Footer";
+export { LegalPage } from "./LegalPage";
+
+export { ModelSelector } from "./ModelSelector";
+export type { ModelPerfInfo, ModelSelectorItem, ModelSelectorGroup } from "./ModelSelector";
+
+export { ConfirmDialog } from "./ConfirmDialog";
+
+export { RevealOnView } from "./RevealOnView";

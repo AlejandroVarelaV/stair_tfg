@@ -9,13 +9,78 @@ import { Menu, X } from "lucide-react";
 import { ThemeToggle } from "./ThemeToggle";
 import { LanguageToggle } from "./LanguageToggle";
 import { LupaToggle } from "./LupaToggle";
+import { useAuthStore } from "@/lib/auth/store";
+import { logout } from "@/lib/auth/api";
 
 const navKeys = [
   "datos",
   "modelos",
   "predecir",
   "simulacion",
+  "about",
 ] as const;
+
+function AuthWidget() {
+  const t = useTranslations("auth.nav");
+  const locale = useLocale();
+  const status = useAuthStore((s) => s.status);
+  const user = useAuthStore((s) => s.user);
+
+  // "anonymous" es la única condición que legitima el link de login — se
+  // comprueba primero para que no quede enmascarada por el chequeo de
+  // `user` de abajo (en "anonymous" user también es null).
+  if (status === "anonymous") {
+    return (
+      <Link
+        href={`/${locale}/login`}
+        className={clsx(
+          "text-xs font-ui font-semibold px-2.5 py-1.5 rounded-sm transition-colors duration-150",
+          "text-[var(--header-fg)]/80 hover:text-[var(--header-fg)]",
+          "focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+        )}
+      >
+        {t("login")}
+      </Link>
+    );
+  }
+
+  // Mientras se resuelve el refresh silencioso al cargar, o mientras el
+  // token ya llegó ("authenticated") pero fetchMe todavía no devolvió el
+  // user, no pintamos ni el login (mentiría a quien sí tiene sesión) ni el
+  // email (aún no lo sabemos) — placeholder estable del mismo tamaño que
+  // evita tanto el hueco vacío como el parpadeo email → login → email.
+  if (status === "loading" || !user) {
+    return (
+      <span
+        aria-hidden="true"
+        className="inline-block w-16 h-[1.625rem] rounded-sm bg-[var(--header-fg)]/10 animate-pulse"
+      />
+    );
+  }
+
+  return (
+    <div className="flex items-center gap-2">
+      <span
+        className="hidden sm:inline text-xs font-ui text-[var(--header-fg)]/80 truncate max-w-[10rem]"
+        title={user.email}
+      >
+        {user.email}
+      </span>
+      <button
+        type="button"
+        onClick={() => void logout()}
+        className={clsx(
+          "text-xs font-ui font-semibold px-2.5 py-1.5 rounded-sm border transition-colors duration-150",
+          "border-[var(--header-border)] text-[var(--header-fg)]/80",
+          "hover:text-[var(--header-fg)] hover:border-[var(--accent)]",
+          "focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+        )}
+      >
+        {t("logout")}
+      </button>
+    </div>
+  );
+}
 
 export function SectionHeader() {
   const t = useTranslations("nav");
@@ -95,6 +160,7 @@ export function SectionHeader() {
           </span>
           <LanguageToggle />
           <ThemeToggle />
+          <AuthWidget />
 
           {/* Botón hamburguesa — solo móvil (<lg) */}
           <button

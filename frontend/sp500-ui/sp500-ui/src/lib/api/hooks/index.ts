@@ -19,6 +19,7 @@ import type {
   RetrainRequest,
   RetrainJobResponse,
   RetrainStatusResponse,
+  RetrainCancelResponse,
   ForwardPredictionResponse,
   PredictionHistoryResponse,
   PerformanceByPeriodResponse,
@@ -187,7 +188,11 @@ export function usePredictionsForward(steps?: number) {
 
 export function useBacktestRun() {
   const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // Error crudo (típicamente ApiError), no un string ya formateado: el
+  // caller necesita status/detail para distinguir 401/403/429 de un fallo
+  // genérico (ver isUnauthorized/isEmailNotVerified/getRateLimitInfo en
+  // BacktestPanel), igual que expone useMutation().error en el resto de la app.
+  const [error, setError] = useState<unknown>(null);
 
   const run = useCallback(async (params: BacktestRequest): Promise<BacktestResponse> => {
     setIsLoading(true);
@@ -195,8 +200,7 @@ export function useBacktestRun() {
     try {
       return await apiPost<BacktestResponse>("/api/v1/backtest/run", params);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : "Error desconocido";
-      setError(msg);
+      setError(e);
       throw e;
     } finally {
       setIsLoading(false);
@@ -251,9 +255,29 @@ export function useRetrainStatus(
     refetchInterval: (query) => {
       const data = query.state.data as RetrainStatusResponse | undefined;
       if (!data) return interval;
-      if (data.status === "done" || data.status === "error") return false;
+      if (
+        data.status === "done" ||
+        data.status === "failed" ||
+        data.status === "cancelled"
+      )
+        return false;
       return interval;
     },
+  });
+}
+
+/**
+ * POST /retrain/{job_id}/cancel. NO confirma cancelación instantánea (ver
+ * RetrainCancelResponse) — el estado terminal real se sigue viendo por el
+ * polling de useRetrainStatus, no por la respuesta de esta mutación.
+ */
+export function useCancelRetrain() {
+  return useMutation({
+    mutationFn: (jobId: string) =>
+      apiPost<RetrainCancelResponse>(
+        `/api/v1/models/retrain/${jobId}/cancel`,
+        {}
+      ),
   });
 }
 

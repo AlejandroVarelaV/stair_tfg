@@ -4,8 +4,10 @@ api/routers/predictions.py
 Endpoints de predicción de retornos.
 
 ENDPOINTS:
-  GET /api/v1/predictions/latest
-  GET /api/v1/predictions/history
+  GET  /api/v1/predictions/latest
+  GET  /api/v1/predictions/history
+  GET  /api/v1/predictions/forward
+  POST /api/v1/predictions/model
 """
 
 from __future__ import annotations
@@ -17,16 +19,24 @@ from typing import Optional
 
 import numpy as np
 import pandas as pd
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import create_engine
+from sqlalchemy.engine import Engine
 
+from api.auth.dependencies import get_current_user
 from api.schemas import (
     ClassificationPrediction,
     CombinedPredictionResponse,
     ForwardPredictionResponse,
     ForwardPredictionStep,
+    ModelPredictionRequest,
+    ModelPredictionResponse,
+    ModelRunInfo,
+    ModelRunPrediction,
     PredictionHistoryItem,
     PredictionHistoryResponse,
     PredictionResponse,
+    PriceBar,
     RegressionPrediction,
 )
 
@@ -36,6 +46,11 @@ router = APIRouter(tags=["Predictions"])
 
 DB_URL    = os.getenv("DATABASE_URL", "postgresql://user:pass@localhost:5432/sp500")
 MODEL_DIR = os.getenv("MODEL_DIR", "models/")
+
+_engine: Engine = create_engine(DB_URL, pool_pre_ping=True)
+
+# Nº de barras recientes devueltas en el historial del gráfico.
+_HISTORY_BARS = 120
 
 
 # =========================================================================== #
@@ -84,10 +99,19 @@ def get_latest_prediction(
             model_name=model_name,
             model_dir=MODEL_DIR,
         )
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+    except (FileNotFoundError, ValueError) as exc:
+        # FileNotFoundError de get_best_model() puede incluir la ruta completa
+        # de MODEL_DIR y, en el peor caso, el texto de una excepción de joblib
+        # al deserializar un .pkl corrupto — no es un mensaje "propio" seguro
+        # de reflejar tal cual.
+        logger.warning(
+            "get_best_model() sin candidatos para %s/%s/h%d/%s: %s",
+            ticker, granularity, horizon, model_name, exc, exc_info=True,
+        )
+        raise HTTPException(
+            status_code=404,
+            detail=f"No se encontró modelo entrenado para {ticker} (h={horizon}d).",
+        )
 
     # ── Generar predicción vía ml_contract ───────────────────────────── #
     try:
@@ -102,7 +126,7 @@ def get_latest_prediction(
         raise HTTPException(status_code=422, detail=str(exc))
     except Exception as exc:
         logger.error("Error en predict(): %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error al generar predicción: {exc}")
+        raise HTTPException(status_code=500, detail="Error al generar predicción.")
 
     row = result_df.iloc[0]
     return PredictionResponse(
@@ -156,7 +180,7 @@ def get_prediction_history(
     métricas de /performance. Este endpoint es principalmente para
     visualización en el dashboard.
     """
-    from data_pipeline.ml.ml_contract import load_feature_matrix  # noqa: PLC0415
+    from data_pipeline.ml.ml_contract import _reconstruct_inference_X, apply_scaler_state  # noqa: PLC0415
     from data_pipeline.ml.serialization import get_best_model      # noqa: PLC0415
 
     if start >= end:
@@ -172,20 +196,34 @@ def get_prediction_history(
             model_dir=MODEL_DIR,
         )
     except (FileNotFoundError, ValueError) as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        logger.warning(
+            "get_best_model() sin candidatos para %s/%s/h%d/%s: %s",
+            ticker, granularity, horizon, model_name, exc, exc_info=True,
+        )
+        raise HTTPException(
+            status_code=404,
+            detail=f"No se encontró modelo entrenado para {ticker} (h={horizon}d).",
+        )
 
     # ── Cargar features en el rango ──────────────────────────────────── #
+    # _reconstruct_inference_X y no load_feature_matrix: ridge/lasso/lstm/gru
+    # tienen columnas *_available en feature_cols que no existen en la BD.
     try:
-        X, y, dates = load_feature_matrix(
+        X, y, dates = _reconstruct_inference_X(
             db_url=DB_URL,
             ticker=ticker,
             granularity=granularity,
-            feature_cols=metadata.feature_cols,
             horizon=horizon,
+            feature_cols=metadata.feature_cols,
+            nan_passthrough_cols=metadata.nan_passthrough_cols,
+            imputation_mechanism=metadata.imputation_mechanism,
+            imputation_constants=metadata.imputation_constants,
         )
     except Exception as exc:
         logger.error("Error cargando features para history: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error al cargar datos: {exc}")
+        raise HTTPException(status_code=500, detail="Error al cargar datos.")
+
+    X = apply_scaler_state(X, metadata.scaler_state)
 
     # ── Filtrar por rango de fechas ──────────────────────────────────── #
     mask = (dates >= pd.Timestamp(start)) & (dates <= pd.Timestamp(end))
@@ -204,7 +242,7 @@ def get_prediction_history(
         preds = model.predict(X_range)
     except Exception as exc:
         logger.error("Error en model.predict() para history: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error al predecir: {exc}")
+        raise HTTPException(status_code=500, detail="Error al predecir.")
 
     # ── Construir serie ──────────────────────────────────────────────── #
     y_vals = y_range.values
@@ -288,7 +326,7 @@ def get_forward_predictions(
     Se usa el Enfoque A por simplicidad y disponibilidad de modelos.
     Para n_steps > 63 la respuesta incluye un warning explícito.
     """
-    from data_pipeline.ml.ml_contract import _reconstruct_inference_X  # noqa: PLC0415
+    from data_pipeline.ml.ml_contract import _reconstruct_inference_X, apply_scaler_state  # noqa: PLC0415
     from data_pipeline.ml.serialization import get_best_model           # noqa: PLC0415
 
     # ── Cargar el mejor modelo (o el especificado) ───────────────────── #
@@ -301,7 +339,14 @@ def get_forward_predictions(
             model_dir=MODEL_DIR,
         )
     except (FileNotFoundError, ValueError) as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        logger.warning(
+            "get_best_model() sin candidatos para %s/%s/h%d/%s: %s",
+            ticker, granularity, horizon, model_name, exc, exc_info=True,
+        )
+        raise HTTPException(
+            status_code=404,
+            detail=f"No se encontró modelo entrenado para {ticker} (h={horizon}d).",
+        )
 
     feature_cols = metadata.feature_cols
     task_type    = metadata.task_type
@@ -327,26 +372,12 @@ def get_forward_predictions(
         )
     except Exception as exc:
         logger.error("Error cargando features para forward: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error al cargar datos: {exc}")
+        raise HTTPException(status_code=500, detail="Error al cargar datos.")
 
     # ── Aplicar scaler fold-aware (ridge/lasso) ──────────────────────── #
-    # Mismo patrón que predict() en ml_contract. LSTM/GRU tienen scaler
-    # interno; XGBoost/RF no necesitan escalado → scaler_state es None.
-    _scaler_state = metadata.scaler_state
-    if _scaler_state is not None:
-        from sklearn.preprocessing import StandardScaler as _InferSS  # noqa: PLC0415
-        _inf_scaler = _InferSS()
-        _inf_scaler.mean_ = np.array(_scaler_state["mean_"])
-        _inf_scaler.scale_ = np.array(_scaler_state["scale_"])
-        _inf_scaler.n_features_in_ = len(_scaler_state["mean_"])
-        _cols_to_scale = [
-            c for c in _scaler_state.get("feature_names", []) if c in X.columns
-        ]
-        if _cols_to_scale:
-            X = X.copy()
-            X[_cols_to_scale] = _inf_scaler.transform(
-                X[_cols_to_scale].values.astype(float)
-            )
+    # LSTM/GRU tienen scaler interno; XGBoost/RF no necesitan escalado →
+    # scaler_state es None y X pasa sin tocar.
+    X = apply_scaler_state(X, metadata.scaler_state)
 
     # Usar el último día histórico disponible como proxy de features futuras
     X_latest = X.iloc[[-1]]
@@ -412,6 +443,167 @@ def get_forward_predictions(
 
 
 # =========================================================================== #
+# POST /model — Predicción puntual desde un model_run (propio o público)         #
+# =========================================================================== #
+
+
+_DSR_WARNING_TEXT = (
+    "optuna_dsr es el Deflated Sharpe Ratio (Bailey & López de Prado), calculado "
+    "sobre los trials de la optimización Optuna. Mide la robustez del Sharpe "
+    "in-sample frente al riesgo de overfitting por múltiples pruebas de "
+    "hiperparámetros — NO es una medida de rendimiento out-of-sample."
+)
+_DSR_ABSENT_TEXT = (
+    "Este modelo no tiene optuna_dsr asociado (no se entrenó a partir de una "
+    "optimización Optuna registrada)."
+)
+
+
+def _load_recent_history(ticker: str, granularity: str, n_bars: int) -> list[PriceBar]:
+    """
+    Últimas `n_bars` barras de market_features para (ticker, granularity),
+    en orden ascendente. Mismo patrón de acceso que GET /api/v1/data/prices.
+    """
+    query = """
+        SELECT date, open, high, low, close, adj_close, volume, log_return
+        FROM public.market_features
+        WHERE ticker = %(ticker)s
+          AND data_quality = ANY(%(quality)s)
+        ORDER BY date DESC
+        LIMIT %(n_bars)s
+    """
+    df = pd.read_sql(
+        query,
+        con=_engine,
+        params={
+            "ticker":  ticker,
+            "quality": ["ok", "warning", "unvalidated"],
+            "n_bars":  n_bars,
+        },
+        parse_dates=["date"],
+    )
+    df = df.sort_values("date")
+
+    if granularity != "daily":
+        freq_map = {"weekly": "W-FRI", "monthly": "ME"}
+        freq = freq_map.get(granularity, "W-FRI")
+        agg = {
+            "open": "first", "high": "max", "low": "min",
+            "close": "last", "adj_close": "last",
+            "volume": "sum", "log_return": "sum",
+        }
+        df = df.set_index("date")
+        df.index = pd.DatetimeIndex(df.index)
+        df = df.resample(freq).agg({c: r for c, r in agg.items() if c in df.columns})
+        df = df.dropna(how="all").reset_index()
+
+    return [
+        PriceBar(
+            date=row["date"].date() if hasattr(row["date"], "date") else row["date"],
+            open=float(row.get("open", 0) or 0),
+            high=float(row.get("high", 0) or 0),
+            low=float(row.get("low", 0) or 0),
+            close=float(row.get("close", 0) or 0),
+            adj_close=float(row.get("adj_close", 0) or 0),
+            volume=float(row.get("volume", 0) or 0),
+            log_return=float(row["log_return"]) if pd.notna(row.get("log_return")) else None,
+        )
+        for _, row in df.iterrows()
+    ]
+
+
+@router.post(
+    "/model",
+    response_model=ModelPredictionResponse,
+    summary="Predicción puntual desde un model_run (propio o público)",
+    description=(
+        "Carga el modelo serializado en BD (model_artifacts) para el model_run_id "
+        "dado y predice sobre la última fecha disponible, al horizonte nativo del "
+        "modelo. Autorización: el model_run debe ser público (owner_user_id NULL) "
+        "o pertenecer al usuario autenticado."
+    ),
+    responses={
+        403: {"description": "El model_run es privado de otro usuario."},
+        404: {"description": "model_run_id inexistente, o sin artifact serializado en BD."},
+    },
+)
+def predict_from_model_run(
+    request: ModelPredictionRequest,
+    current_user: dict = Depends(get_current_user),
+) -> ModelPredictionResponse:
+    from data_pipeline.ml.ml_contract import predict as contract_predict  # noqa: PLC0415
+    from data_pipeline.ml.serialization import get_model_run, load_model_artifact  # noqa: PLC0415
+
+    run = get_model_run(DB_URL, request.model_run_id)
+    if run is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"model_run_id={request.model_run_id} no existe.",
+        )
+
+    owner_user_id = run["owner_user_id"]
+    is_public = owner_user_id is None
+    is_own = owner_user_id == current_user["id"]
+    if not is_public and not is_own:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"model_run_id={request.model_run_id} es privado de otro usuario. "
+                "Solo se puede predecir con modelos propios o públicos."
+            ),
+        )
+
+    loaded = load_model_artifact(DB_URL, request.model_run_id)
+    if loaded is None:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"model_run_id={request.model_run_id} no tiene un modelo serializado "
+                "en BD (model_artifacts). Los model_runs anteriores a la migración "
+                "034 no fueron retro-poblados."
+            ),
+        )
+    model, metadata = loaded
+
+    try:
+        result_df = contract_predict(
+            model=model,
+            metadata=metadata.to_dict(),
+            db_url=DB_URL,
+            n_steps=1,
+        )
+    except Exception as exc:
+        logger.error("Error en predict() para model_run_id=%s: %s", request.model_run_id, exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Error al generar predicción.")
+
+    row = result_df.iloc[0]
+
+    history = _load_recent_history(metadata.ticker, metadata.granularity, _HISTORY_BARS)
+
+    dsr_warning = _DSR_WARNING_TEXT if run["optuna_dsr"] is not None else _DSR_ABSENT_TEXT
+
+    return ModelPredictionResponse(
+        prediction=ModelRunPrediction(
+            log_return=float(row["predicted_return"]),
+            horizon=metadata.horizon,
+            target_date=row["target_date"],
+            as_of_date=row["prediction_date"],
+        ),
+        history=history,
+        model_info=ModelRunInfo(
+            model_run_id=request.model_run_id,
+            model_name=metadata.model_name,
+            granularity=metadata.granularity,
+            horizon=metadata.horizon,
+            owner="self" if is_own else "public",
+            optuna_dsr=run["optuna_dsr"],
+            source_optimize_job_id=run["source_optimize_job_id"],
+        ),
+        dsr_warning=dsr_warning,
+    )
+
+
+# =========================================================================== #
 # GET /{ticker} — Combined regression + classification prediction               #
 # =========================================================================== #
 
@@ -459,7 +651,7 @@ def get_combined_prediction(
     Ambos modelos se seleccionan como el mejor por directional_acc OOS
     dentro de su task_type respectivo.
     """
-    from data_pipeline.ml.ml_contract import load_feature_matrix  # noqa: PLC0415
+    from data_pipeline.ml.ml_contract import _reconstruct_inference_X, apply_scaler_state  # noqa: PLC0415
     from data_pipeline.ml.serialization import get_best_model      # noqa: PLC0415
 
     # ── 1. Cargar mejor modelo de regresión ──────────────────────────── #
@@ -472,9 +664,13 @@ def get_combined_prediction(
             model_dir=MODEL_DIR,
         )
     except (FileNotFoundError, ValueError) as exc:
+        logger.warning(
+            "get_best_model() sin candidatos de regresión para %s/%s/h%d: %s",
+            ticker, granularity, horizon, exc, exc_info=True,
+        )
         raise HTTPException(
             status_code=404,
-            detail=f"No hay modelo de regresión para {ticker}: {exc}",
+            detail=f"No hay modelo de regresión para {ticker}.",
         )
 
     # ── 2. Cargar mejor modelo de clasificación ──────────────────────── #
@@ -487,40 +683,52 @@ def get_combined_prediction(
             model_dir=MODEL_DIR,
         )
     except (FileNotFoundError, ValueError) as exc:
+        logger.warning(
+            "get_best_model() sin candidatos de clasificación para %s/%s/h%d: %s",
+            ticker, granularity, horizon, exc, exc_info=True,
+        )
         raise HTTPException(
             status_code=404,
-            detail=f"No hay modelo de clasificación para {ticker}: {exc}",
+            detail=f"No hay modelo de clasificación para {ticker}.",
         )
 
     # ── 3. Cargar features (última fila disponible) ──────────────────── #
+    # _reconstruct_inference_X y no load_feature_matrix: ridge/lasso/lstm/gru
+    # tienen columnas *_available en feature_cols que no existen en la BD.
     try:
-        X_reg, _y, _dates = load_feature_matrix(
+        X_reg, _y, _dates = _reconstruct_inference_X(
             db_url=DB_URL,
             ticker=ticker,
             granularity=granularity,
+            horizon=horizon,
             feature_cols=reg_meta.feature_cols,
-            horizon=horizon,
+            nan_passthrough_cols=reg_meta.nan_passthrough_cols,
+            imputation_mechanism=reg_meta.imputation_mechanism,
+            imputation_constants=reg_meta.imputation_constants,
         )
-        X_clf, _y2, _dates2 = load_feature_matrix(
+        X_clf, _y2, _dates2 = _reconstruct_inference_X(
             db_url=DB_URL,
             ticker=ticker,
             granularity=granularity,
-            feature_cols=clf_meta.feature_cols,
             horizon=horizon,
+            feature_cols=clf_meta.feature_cols,
+            nan_passthrough_cols=clf_meta.nan_passthrough_cols,
+            imputation_mechanism=clf_meta.imputation_mechanism,
+            imputation_constants=clf_meta.imputation_constants,
         )
     except Exception as exc:
         logger.error("Error cargando features para %s: %s", ticker, exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error al cargar datos: {exc}")
+        raise HTTPException(status_code=500, detail="Error al cargar datos.")
 
-    X_reg_latest = X_reg.iloc[[-1]]
-    X_clf_latest = X_clf.iloc[[-1]]
+    X_reg_latest = apply_scaler_state(X_reg, reg_meta.scaler_state).iloc[[-1]]
+    X_clf_latest = apply_scaler_state(X_clf, clf_meta.scaler_state).iloc[[-1]]
 
     # ── 4. Predicción de regresión ───────────────────────────────────── #
     try:
         reg_pred = float(reg_model.predict(X_reg_latest)[0])
     except Exception as exc:
         logger.error("Error en predicción de regresión: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error en predicción de regresión: {exc}")
+        raise HTTPException(status_code=500, detail="Error en predicción de regresión.")
 
     # ── 5. Predicción de clasificación ───────────────────────────────── #
     try:
@@ -531,7 +739,7 @@ def get_combined_prediction(
             prob_up = float(clf_model.predict(X_clf_latest)[0])
     except Exception as exc:
         logger.error("Error en predicción de clasificación: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error en predicción de clasificación: {exc}")
+        raise HTTPException(status_code=500, detail="Error en predicción de clasificación.")
 
     direction  = "UP" if prob_up >= 0.5 else "DOWN"
     confidence = _prob_to_confidence(prob_up)

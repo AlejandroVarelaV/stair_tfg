@@ -6,6 +6,7 @@ import { Card, Skeleton, ErrorState, LupaTooltip } from "@/components/common";
 import { SectionAnchor } from "./SectionAnchor";
 import { usePrices } from "@/lib/api/hooks";
 import { todayISO, subtractDaysISO } from "@/lib/utils/date-window";
+import { MARKET_DATA_MIN_DATE } from "@/lib/constants/market-data";
 import { clsx } from "clsx";
 import type { PriceBar } from "@/lib/api/types";
 
@@ -22,8 +23,6 @@ const GRANULARITIES: { key: Granularity; labelKey: string }[] = [
   { key: "annually", labelKey: "annually" },
 ];
 
-const HISTORICAL_MIN = "2000-01-03";
-
 const PRESETS: { key: string; days: number; labelKey: string }[] = [
   { key: "1y",  days: 365,       labelKey: "1y"  },
   { key: "5y",  days: 365 * 5,   labelKey: "5y"  },
@@ -33,7 +32,7 @@ const PRESETS: { key: string; days: number; labelKey: string }[] = [
 ];
 
 function clampStart(start: string): string {
-  return start < HISTORICAL_MIN ? HISTORICAL_MIN : start;
+  return start < MARKET_DATA_MIN_DATE ? MARKET_DATA_MIN_DATE : start;
 }
 
 function daysBetween(a: string, b: string): number {
@@ -84,7 +83,7 @@ export function OverviewSection({ ticker }: Props) {
   const today = useMemo(() => todayISO(), []);
   const sliderMaxStart = useMemo(() => subtractDaysISO(today, 365), [today]);
   const totalDays = useMemo(
-    () => daysBetween(HISTORICAL_MIN, sliderMaxStart),
+    () => daysBetween(MARKET_DATA_MIN_DATE, sliderMaxStart),
     [sliderMaxStart]
   );
 
@@ -101,7 +100,7 @@ export function OverviewSection({ ticker }: Props) {
 
   function applyPreset(days: number) {
     const proposedStart = clampStart(subtractDaysISO(today, days));
-    const offset = daysBetween(HISTORICAL_MIN, proposedStart);
+    const offset = daysBetween(MARKET_DATA_MIN_DATE, proposedStart);
     setDaysOffset(Math.min(Math.max(offset, 0), totalDays));
   }
 
@@ -175,7 +174,7 @@ export function OverviewSection({ ticker }: Props) {
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex justify-between text-xs text-[var(--text-muted)] font-mono gap-6">
-            <span>{HISTORICAL_MIN}</span>
+            <span>{MARKET_DATA_MIN_DATE}</span>
             <span>{sliderMaxStart}</span>
           </div>
 

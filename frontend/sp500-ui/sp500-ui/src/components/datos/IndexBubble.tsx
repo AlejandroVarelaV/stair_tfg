@@ -10,9 +10,11 @@ interface Props {
   ticker: string;
   displayName: string;
   size: "lg" | "xl";
+  /** Señal permanente de "pulsable" — visible también en táctil, sin hover. */
+  ctaLabel?: string;
 }
 
-export function IndexBubble({ ticker, displayName, size }: Props) {
+export function IndexBubble({ ticker, displayName, size, ctaLabel }: Props) {
   const window22 = useMemo(() => tradingDaysWindowISO(22), []);
   const prices = usePrices({
     ticker,
@@ -42,6 +44,7 @@ export function IndexBubble({ ticker, displayName, size }: Props) {
     <Bubble
       size={size === "xl" ? "xl" : "lg"}
       style={{ width: diameter, height: diameter }}
+      className="motion-reduce:hover:translate-y-0"
     >
       <div className="relative w-full h-full flex items-center justify-center">
         {/* Sparkline al fondo */}
@@ -96,6 +99,23 @@ export function IndexBubble({ ticker, displayName, size }: Props) {
 
           {prices.isError && (
             <p className="text-xs text-[var(--danger)]">—</p>
+          )}
+
+          {ctaLabel && (
+            <span
+              aria-hidden="true"
+              className={
+                "mt-4 inline-flex items-center gap-1 rounded-full border px-3 py-1 " +
+                "text-[11px] font-display font-semibold uppercase tracking-wider " +
+                "border-[var(--accent)] text-[var(--text-primary)] transition-colors duration-200 " +
+                "group-hover:bg-[var(--accent)] group-hover:text-[#080c10]"
+              }
+            >
+              {ctaLabel}
+              <span className="transition-transform duration-200 group-hover:translate-x-0.5 motion-reduce:transform-none">
+                →
+              </span>
+            </span>
           )}
         </div>
       </div>

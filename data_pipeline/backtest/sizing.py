@@ -32,6 +32,16 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 # Fracción máxima permitida para evitar ruina total (cap de seguridad)
+#
+# B8: incluso tras corregir las unidades de Kelly continuo (convertir
+# predicted_return a un retorno diario equivalente antes de dividir entre
+# la varianza diaria, ver backtest_engine.py::step()), f*=μ/σ² sigue
+# disparándose con frecuencia por encima de 1.0 para volatilidades diarias
+# típicas de un índice (σ≈0.01 → σ²≈0.0001): un retorno diario esperado de
+# solo 0.05% ya da f*=5. Este motor no modela apalancamiento (no hay
+# posiciones >100% de la cartera ni préstamo de margen), así que capar a
+# KELLY_MAX_FRACTION=0.95 seguirá activándose a menudo -- es el
+# comportamiento esperado, no un síntoma de que las unidades sigan mal.
 KELLY_MAX_FRACTION = 0.95
 
 
@@ -111,6 +121,7 @@ def compute_fraction(
             avg_loss=avg_loss,
             predicted_return=predicted_return,
             volatility=volatility,
+            direction=direction,
         )
         if f_star <= 0:
             logger.debug("Kelly f*=%.4f → no abrir posición.", f_star)
@@ -149,6 +160,7 @@ def _kelly_fraction(
     avg_loss: Optional[float],
     predicted_return: Optional[float],
     volatility: Optional[float],
+    direction: int = 1,
 ) -> float:
     """
     Calcula f* según el método disponible:
@@ -158,15 +170,22 @@ def _kelly_fraction(
       donde p = win_rate, q = 1 - p, b = avg_win / avg_loss
 
     Método continuo (predicted_return + volatility):
-      f* = μ / σ²
+      f* = direction * μ / σ²
       Derivado del criterio de Kelly generalizado para distribuciones
-      normales (Thorp, 2006).
+      normales (Thorp, 2006). `direction` (+1 largo, -1 corto) se aplica
+      ANTES del umbral f*<=0 de compute_fraction: para SHORT (direction=-1)
+      con predicted_return negativo (la única situación en la que
+      ModelSignalStrategy emite SHORT, ver strategies.py), el producto
+      invierte el signo y produce f*>0 proporcional a la ventaja predicha
+      -- igual que ya ocurre naturalmente para LONG. Sin esto, f* siempre
+      sale negativo para SHORT y compute_fraction lo capa a 0.0, abriendo
+      un corto de tamaño económico cero (B4).
 
     Si ningún método tiene datos suficientes, devuelve 0 (no operar).
     """
     # Método continuo — preferido cuando viene del modelo ML
     if predicted_return is not None and volatility is not None and volatility > 0:
-        f_star = float(predicted_return) / (float(volatility) ** 2)
+        f_star = direction * float(predicted_return) / (float(volatility) ** 2)
         return f_star
 
     # Método discreto — basado en histórico de operaciones

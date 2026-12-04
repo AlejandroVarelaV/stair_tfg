@@ -129,8 +129,11 @@ def _fetch_fedfunds(start: date, end: date) -> Optional[pd.Series]:
         data.name  = "fed_funds_rate"
         data.index = pd.to_datetime(data.index).normalize()
         return data.sort_index()
-    except Exception as exc:  # network / auth / missing key
-        logger.warning("FEDFUNDS fetch failed (%s) — macro features will be NULL.", exc)
+    except Exception:  # network / auth / missing key
+        # [N4] str(exc) puede llegar vacío (visto en producción: "FEDFUNDS
+        # fetch failed (None)"), lo que hace el log inútil para diagnosticar.
+        # logger.exception() registra la traza completa.
+        logger.exception("FEDFUNDS fetch failed — macro features will be NULL.")
         return None
 
 
@@ -344,13 +347,30 @@ def compute_macro_features(
         idx = pd.to_datetime(df.index)
 
         # ── FEDFUNDS features ─────────────────────────────────────────────────
+        # F-INGEST-2: diff(21)/shift(63) se calculan sobre `fedfunds_daily`
+        # completo (ya cubre 2000-01-01 → hoy) y SOLO DESPUÉS se reindexa a
+        # `idx`. Antes se reindexaba primero y se diferenciaba/desplazaba
+        # sobre esa serie recortada al lote — con lotes de pocas filas
+        # (cron diario) nunca hay 21/63 filas dentro de `idx` y el resultado
+        # era NaN siempre, con independencia de que FEDFUNDS estuviera bien.
+        #
+        # NOTA de semántica: `fedfunds_daily` está indexado a calendario
+        # completo (freq="D", incluye fines de semana), así que "21"/"63" aquí
+        # pasan a ser días NATURALES, no de trading (~21 trading days ≈ 29
+        # naturales) — antes del bug esto habría sido trading days sobre
+        # `idx`. Para FEDFUNDS (función escalón, ~8 cambios/año en reuniones
+        # FOMC) la diferencia práctica es mínima: ambas ventanas rara vez
+        # difieren en si capturan o no el mismo cambio de tipo. Si se necesita
+        # equivalencia exacta a trading days habría que anclar contra el
+        # calendario de trading real (igual que vix_sentiment vía
+        # _fetch_vix_context), no solo contra el calendario natural.
         if fedfunds_daily is not None:
-            fed_reindexed = fedfunds_daily.reindex(idx)
-            df["fed_funds_rate"]       = fed_reindexed.values
-            df["fed_funds_change_21d"] = fed_reindexed.diff(21).values
-            df["fed_raising_cycle"]    = (
-                (fed_reindexed > fed_reindexed.shift(63)).astype(float).values
-            )
+            fed_change_21d_full = fedfunds_daily.diff(21)
+            fed_raising_full    = (fedfunds_daily > fedfunds_daily.shift(63)).astype(float)
+
+            df["fed_funds_rate"]       = fedfunds_daily.reindex(idx).values
+            df["fed_funds_change_21d"] = fed_change_21d_full.reindex(idx).values
+            df["fed_raising_cycle"]    = fed_raising_full.reindex(idx).values
         else:
             df["fed_funds_rate"]       = None
             df["fed_funds_change_21d"] = None

@@ -534,6 +534,90 @@ class TestRetrainScriptGate:
 
             assert m._model_already_retrained_today("xgboost", "daily", 1, tmpdir)
 
+    @pytest.mark.parametrize("scope", ["all", "no-networks", "trees"])
+    def test_hpo_and_completion_passes_partition_80_slots_for_every_scope(self, scope):
+        """
+        Entregable F: para CUALQUIER --hpo-scope, la pasada hpo (daily, scope)
+        y la pasada default con --hpo-scope=scope (completado) deben sumar
+        exactamente los 80 slots públicos, sin solape y sin huecos — ningún
+        combo se reentrena dos veces el mismo mes, y ninguno se queda fuera
+        de ambas pasadas.
+        """
+        import scripts.retrain_all_production_models as m
+
+        hpo_combos = m.build_combos(["daily"], use_optuna=True, hpo_scope=scope)
+        completion_combos = m.build_combos(m.GRANULARITIES, use_optuna=False, hpo_scope=scope)
+
+        hpo_set = set(hpo_combos)
+        completion_set = set(completion_combos)
+
+        assert len(hpo_combos) == len(hpo_set), "hpo_combos no debería tener duplicados"
+        assert len(completion_combos) == len(completion_set), "completion_combos no debería tener duplicados"
+        assert hpo_set.isdisjoint(completion_set), (
+            f"scope={scope}: un combo aparece en ambas pasadas — se reentrenaría dos veces el mismo mes."
+        )
+
+        all_combos = set(m.build_combos(m.GRANULARITIES, use_optuna=False))
+        assert hpo_set | completion_set == all_combos, (
+            f"scope={scope}: las dos pasadas no cubren exactamente los 80 slots (huecos o sobrantes)."
+        )
+        assert len(all_combos) == 80
+
+    def test_hpo_scope_counts_match_hetzner_measurement(self):
+        """all=24 (HPO_MODELS completo), no-networks=18 (sin lstm/gru), trees=12 (solo árboles)."""
+        import scripts.retrain_all_production_models as m
+
+        assert len(m.build_combos(["daily"], use_optuna=True, hpo_scope="all")) == 24
+        assert len(m.build_combos(["daily"], use_optuna=True, hpo_scope="no-networks")) == 18
+        assert len(m.build_combos(["daily"], use_optuna=True, hpo_scope="trees")) == 12
+
+    def test_no_networks_scope_never_leaves_lstm_gru_out_of_both_passes(self):
+        """
+        Regresión del bug que motivó --hpo-scope: con el viejo
+        --exclude-hpo-models, lstm/gru quedaban fuera de la pasada hpo (por
+        skip_lstm) Y de la pasada default (excluidos como todo HPO_MODELS) —
+        seis modelos sin reentrenar un mes de cada tres. Con hpo_scope=
+        no-networks, deben estar en la pasada default (defaults, todos los
+        meses) y nunca en la pasada hpo.
+        """
+        import scripts.retrain_all_production_models as m
+
+        hpo_combos = set(m.build_combos(["daily"], use_optuna=True, hpo_scope="no-networks"))
+        completion_combos = set(m.build_combos(m.GRANULARITIES, use_optuna=False, hpo_scope="no-networks"))
+
+        daily_network_combos = {
+            (model_name, "daily", h) for model_name in ("lstm", "gru") for h in m.HORIZONS
+        }
+        assert daily_network_combos.isdisjoint(hpo_combos), (
+            "lstm/gru no deben recibir HPO nested en scope=no-networks."
+        )
+        assert daily_network_combos <= completion_combos, (
+            "lstm/gru deben seguir reentrenándose (vía defaults) en scope=no-networks — "
+            "si faltan aquí, quedarían congelados un mes de cada tres sin que nadie se entere."
+        )
+
+    def test_non_hpo_month_single_pass_covers_all_80(self):
+        """Mes normal: una sola pasada --no-optuna --granularity all (sin hpo_scope) cubre los 80 slots."""
+        import scripts.retrain_all_production_models as m
+
+        combos = m.build_combos(m.GRANULARITIES, use_optuna=False)
+        assert len(combos) == 80
+        assert len(set(combos)) == 80
+
+    def test_use_optuna_cli_requires_hpo_scope(self):
+        """El CLI debe rechazar --use-optuna sin --hpo-scope (sin default silencioso)."""
+        import subprocess
+        import sys
+
+        project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        proc = subprocess.run(
+            [sys.executable, "scripts/retrain_all_production_models.py", "--use-optuna", "--dry-run"],
+            cwd=project_root,
+            capture_output=True, text=True,
+        )
+        assert proc.returncode != 0
+        assert "--hpo-scope" in proc.stderr
+
 
 # ============================================================================ #
 # Tarea 6 — run_tag en _register_model_run                                      #
@@ -661,6 +745,94 @@ class TestOosSharpeSelection:
             assert best_meta.model_name == "ridge", (
                 f"Fallback legacy incorrecto: esperado ridge(0.60) pero ganó {best_meta.model_name}"
             )
+
+
+# ============================================================================ #
+# Reentreno mensual — la frescura manda sobre run_tag                           #
+# ============================================================================ #
+
+
+class TestFreshnessOverRunTagPriority:
+    """
+    get_best_model() debe elegir por trained_at, no por prioridad de run_tag.
+
+    Antes de esta corrección, un pkl 'hpo' viejo ganaba siempre a un pkl
+    'default' nuevo del mismo modelo (prioridad hpo > default hardcodeada),
+    así que el reentreno mensual (que solo corre una generación 'default'
+    la mayoría de meses) nunca desplazaba en disco al 'hpo' de un
+    reentreno-definitivo anterior. run_tag ahora solo desempata cuando dos
+    runs comparten trained_at exacto.
+    """
+
+    def _save(self, tmpdir: str, model_cls_name: str, run_tag: Optional[str], trained_at: str) -> None:
+        from data_pipeline.ml.models.registry import get_model
+        from data_pipeline.ml.serialization import ModelMetadata, save_model
+
+        model_obj = get_model(model_cls_name)
+        model_obj._is_fitted = True
+        meta = ModelMetadata(
+            model_name=model_cls_name, ticker="SPY", granularity="daily",
+            horizon=1, task_type="regression",
+            feature_cols=["f1"], oos_metrics={},
+            directional_acc=0.55, oos_sharpe=0.10,
+            trained_at=trained_at,
+            n_train_samples=100, model_params={},
+            run_tag=run_tag,
+        )
+        save_model(model_obj, meta, model_dir=tmpdir)
+
+    def test_fresh_default_beats_old_hpo(self):
+        """Un 'default' nuevo debe ganar a un 'hpo' viejo del mismo modelo."""
+        from data_pipeline.ml.serialization import get_best_model
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 'hpo' de un reentreno-definitivo antiguo (junio)
+            self._save(tmpdir, "xgboost", run_tag="hpo", trained_at="2026-06-10T10:00:00+00:00")
+            # 'default' del reentreno mensual nuevo (julio) — más reciente
+            self._save(tmpdir, "xgboost", run_tag="default", trained_at="2026-07-10T10:00:00+00:00")
+
+            _, best_meta = get_best_model(
+                ticker="SPY", granularity="daily", horizon=1,
+                model_name="xgboost", model_dir=tmpdir,
+            )
+            assert best_meta.run_tag == "default", (
+                f"Se esperaba el 'default' más reciente pero ganó run_tag={best_meta.run_tag!r} "
+                f"(trained_at={best_meta.trained_at})"
+            )
+            assert best_meta.trained_at == "2026-07-10T10:00:00+00:00"
+
+    def test_run_tag_tiebreaks_only_on_exact_trained_at_tie(self):
+        """A igualdad EXACTA de trained_at, run_tag desempata (hpo > default)."""
+        from data_pipeline.ml.serialization import get_best_model
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            same_ts = "2026-07-10T10:00:00+00:00"
+            self._save(tmpdir, "ridge", run_tag="default", trained_at=same_ts)
+            self._save(tmpdir, "ridge", run_tag="hpo", trained_at=same_ts)
+
+            _, best_meta = get_best_model(
+                ticker="SPY", granularity="daily", horizon=1,
+                model_name="ridge", model_dir=tmpdir,
+            )
+            assert best_meta.run_tag == "hpo", (
+                f"A igualdad de trained_at debía ganar 'hpo' pero ganó {best_meta.run_tag!r}"
+            )
+
+    def test_old_hpo_does_not_beat_new_default_even_reversed_save_order(self):
+        """El orden de guardado en disco no debe importar, solo trained_at."""
+        from data_pipeline.ml.serialization import get_best_model
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # Guardar el 'default' nuevo ANTES que el 'hpo' viejo (orden invertido)
+            self._save(tmpdir, "lasso", run_tag="default", trained_at="2026-07-10T10:00:00+00:00")
+            self._save(tmpdir, "lasso", run_tag="hpo", trained_at="2026-06-10T10:00:00+00:00")
+
+            _, best_meta = get_best_model(
+                ticker="SPY", granularity="daily", horizon=1,
+                model_name="lasso", model_dir=tmpdir,
+            )
+            assert best_meta.run_tag == "default"
+            assert best_meta.trained_at == "2026-07-10T10:00:00+00:00"
 
 
 # ============================================================================ #

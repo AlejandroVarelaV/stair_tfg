@@ -71,6 +71,12 @@ export function BacktestTaxCard({ data }: Props) {
             </div>
           </dl>
 
+          {/* Aviso de cálculo simplificado — el motor no modela ejercicios
+              anuales ni compensación de pérdidas (ver backend/tax). */}
+          <p className="text-xs font-ui text-amber-400 leading-relaxed">
+            {t("simplifiedNote")}
+          </p>
+
           {/* Tipo efectivo */}
           <p className="text-xs font-ui text-[var(--text-muted)]">
             {t("effectiveRate")}: <span className="text-[var(--text-primary)] font-semibold">{formatPct(data.effective_tax_rate)}</span>

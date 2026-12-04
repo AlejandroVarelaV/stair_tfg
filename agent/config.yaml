@@ -1,0 +1,6 @@
+base_url: https://www.stair-tfg.me
+user_agent: "StairAuditBot/1.0 (+https://www.stair-tfg.me)"
+max_pages: 40
+delay_seconds: 0.5
+timeout_seconds: 15
+routes_to_probe: [/precios, /docs, /blog, /contacto, /aviso-legal, /privacidad, /terminos, /login, /registro]

@@ -9,12 +9,14 @@ interface LupaTooltipProps {
   explanation: string;
   refKey?: string;
   children: ReactNode;
+  /** Ignora el toggle global "lupa" — para avisos funcionales que deben verse siempre (p.ej. modelo degenerado). */
+  alwaysVisible?: boolean;
 }
 
-export function LupaTooltip({ explanation, refKey, children }: LupaTooltipProps) {
+export function LupaTooltip({ explanation, refKey, children, alwaysVisible = false }: LupaTooltipProps) {
   const lupaOn = useAppStore((s) => s.lupaOn);
 
-  if (!lupaOn) return <>{children}</>;
+  if (!lupaOn && !alwaysVisible) return <>{children}</>;
 
   return (
     <Tooltip.Provider delayDuration={200}>

@@ -1,9 +1,56 @@
 {
+  "meta": {
+    "home": {
+      "title": "StAIr — Plataforma de análise financeira S&P 500",
+      "description": "Predicións, backtest e análise de modelos de machine learning para o índice S&P 500."
+    },
+    "datos": {
+      "title": "Datos de mercado",
+      "description": "Explora prezos, features técnicas, tests estatísticos e sentimento de mercado do S&P 500 e outros índices."
+    },
+    "modelos": {
+      "title": "Modelos de Machine Learning",
+      "description": "Compara o rendemento out-of-sample dos modelos de regresión e clasificación adestrados para predicir o S&P 500."
+    },
+    "predecir": {
+      "title": "Predicir",
+      "description": "Deseña o teu pipeline de predición: escolle os datos, configura o modelo e obtén predicións sobre o S&P 500."
+    },
+    "simulacion": {
+      "title": "Simulación de estratexias",
+      "description": "Backtest de estratexias de investimento sobre o S&P 500 coa fiscalidade española incluída."
+    },
+    "datosSpy": {
+      "title": "SPY — S&P 500",
+      "description": "Análise detallada de prezos, features e tests estatísticos do ETF SPY, que replica o índice S&P 500."
+    },
+    "avisoLegal": {
+      "title": "Aviso legal",
+      "description": "Información legal e condicións de uso da plataforma StAIr."
+    },
+    "privacidad": {
+      "title": "Política de privacidade",
+      "description": "Como StAIr recolle, usa e protexe os teus datos persoais."
+    },
+    "terminos": {
+      "title": "Termos de uso",
+      "description": "Termos e condicións de uso do servizo StAIr."
+    },
+    "blog": {
+      "title": "Blog",
+      "description": "Artigos técnicos sobre o deseño, a validación e os resultados do proxecto StAIr."
+    },
+    "about": {
+      "title": "Alejandro Varela",
+      "description": "Alejandro Varela construíu STAIR, a plataforma de predición do S&P 500, e manténa en produción."
+    }
+  },
   "modelos": {
     "indexTitle": "Modelos",
     "indexSubtitle": "Cada familia é un naipe. Preme para ver o seu rendemento por horizonte e os seus hiperparámetros.",
     "backToModels": "Volver a modelos",
     "openDetail": "Abrir detalle de {name}",
+    "viewDetailCta": "Ver detalle",
     "modelLabel": "Modelo",
     "globalBestLabel": "Mellor modelo global",
     "dirAccLabel": "Precisión direccional",
@@ -179,6 +226,7 @@
     "optuna": {
       "sectionTitle": "Optimización Optuna",
       "sectionSubtitle": "Modelo: {model} · {gran} · h={h} · Obxectivo: Sharpe OOS",
+      "loginRequired": "Inicia sesión para ver e lanzar o teu propio estudo de optimización.",
       "studyState": "Estudo existente",
       "accumulated": "Trials acumulados",
       "bestSharpe": "Mellor Sharpe",
@@ -216,6 +264,10 @@
       "es": "Castelán",
       "en": "Inglés",
       "gl": "Galego"
+    },
+    "rateLimit": {
+      "dailyQuotaMsg": "Acadaches o límite diario de uso. Téntao de novo dentro de {hours} h.",
+      "busyMsg": "O servidor está ocupado. Téntao de novo en uns segundos."
     }
   },
   "nav": {
@@ -223,6 +275,7 @@
     "modelos": "Modelos",
     "predecir": "Predicir",
     "simulacion": "Simulación",
+    "about": "Autor",
     "openMenu": "Abrir menú de navegación",
     "closeMenu": "Pechar o menú de navegación"
   },
@@ -246,7 +299,8 @@
       "iwm": "Russell 2000",
       "ewp": "IBEX 35",
       "currentMarket": "Mercado",
-      "openDetail": "Abrir análise de {name}"
+      "openDetail": "Abrir análise de {name}",
+      "viewDetailCta": "Ver análise"
     },
     "overview": {
       "title": "Resumo",
@@ -537,15 +591,16 @@
     "predecir": {
       "ticker": "Activo financeiro a predicir. Por agora, só S&P 500 (SPY).",
       "granularity": "Resolución temporal dos datos. Diaria é a máis común; semanal e mensual reducen ruído pero tamén precisión.",
-      "horizon": "Cantos períodos cara adiante predí o modelo. h=1 = mañá; h=21 ≈ un mes bursátil; h=63 ≈ un trimestre.",
       "family": "Tipo de modelo. Cada familia ten fortalezas distintas — abre a pantalla 'Modelos' para máis detalle.",
       "nSplits": "Número de divisións para validación cruzada temporal. Máis splits = avaliación máis robusta pero adestramento máis longo.",
+      "modelDegenerate": "Este modelo está dexenerado (predí un valor case constante); a súa predición non é fiable.",
+      "modelLowSignal": "Este modelo ten sinal débil: predí con moi pouca variación ou confianza. Pode usarse, pero os seus resultados deben interpretarse con cautela.",
       "results": {
-        "dirAcc": "Porcentaxe de veces que o modelo recén adestrado predí correctamente a dirección do movemento no conxunto de test.",
-        "mae": "Erro absoluto medio out-of-sample. Canto máis baixo, mellor.",
-        "rmse": "Raíz do erro cuadrático medio. Penaliza máis os erros grandes que o MAE.",
-        "r2": "Coeficiente de determinación. R² ≤ 0 indica que o modelo é peor que predicir a media.",
-        "lowReliability": "Con máis de 63 pasos forward, o erro acumúlase multiplicativamente. Cada predición usa a predición anterior como input, amplificando as desviacións."
+        "dirAcc": "Porcentaxe de predicións fóra de mostra (test) nas que o modelo acerta se o índice sobe ou baixa. O 50 % non é a referencia xusta: o S&P 500 sobe máis veces das que baixa.",
+        "mae": "Erro absoluto medio fóra de mostra. Está en unidades de log-retorno acumulado a h períodos (0,01 ≈ 1 %), así que só é comparable entre modelos do mesmo horizonte: a máis h, máis retorno acumulado e máis erro, aínda que o modelo non sexa peor. Canto máis baixo, mellor.",
+        "rmse": "Raíz do erro cuadrático medio fóra de mostra; castiga máis os erros grandes que o MAE. Mesma unidade que o MAE (log-retorno acumulado a h períodos): non compares RMSE entre horizontes distintos. É o ancho da banda de incerteza do gráfico.",
+        "r2": "Coeficiente de determinación fóra de mostra. Un R² negativo significa que o modelo predí peor que usar a media histórica dos retornos como predición. Non é un erro de cálculo: os retornos bolsistas son case todo ruído e aquí un R² negativo é o habitual. Xulga o modelo polo Sharpe OOS.",
+        "sharpe": "Sharpe fóra de mostra: retorno medio por unidade de volatilidade dunha estratexia que segue os sinais do modelo nas xanelas walk-forward que non viu ao adestrar, anualizado e sen custos nin impostos. É a métrica principal para comparar modelos. Por riba de 0,5 indica valor económico consistente. «—» se non está dispoñible para este modelo."
       }
     },
     "modelos": {
@@ -624,7 +679,65 @@
       "pending": "O briefing diario estará dispoñible en breve."
     }
   },
+  "home": {
+    "about": {
+      "block1": {
+        "heading": "Que é STAIR",
+        "paragraph1": "STAIR é unha plataforma de predición direccional do S&P 500 a través do ETF SPY. Un pipeline diario inxire <datos>datos de mercado, indicadores técnicos e variables macroeconómicas</datos> para alimentar <modelos>72 modelos en produción</modelos>: nove algoritmos por oito combinacións de cadencia (diaria, semanal, mensual) e horizonte de predición. Todos se readestran de forma automática cada mes.",
+        "paragraph2": "Cada <predecir>predición</predecir> pode contrastarse cun motor de backtesting que desconta custos de transacción reais, e cun <simulacion>simulador de investimento</simulacion> que reconstrúe que tería pasado con diñeiro enriba da mesa: tres estratexias de investimento, data de entrada e saída configurables desde o ano 2000, ata cinco períodos con achegas distintas, capital inicial, sizing, custos de transacción, posicións curtas e a túa situación fiscal concreta (IRPF, pyme ou réxime xeral). Os resultados de cada simulación pódense explicar en linguaxe natural mediante un asistente de IA."
+      },
+      "block2": {
+        "heading": "O resultado honesto",
+        "paragraph1": "E o resultado é que non funciona. Na validación walk-forward aniñada con illamento temporal, ningún dos 72 modelos superou de forma robusta o baseline: predicir simplemente a media histórica bate case todo o demais en canto se descontan os custos de operar. É o resultado que cabe esperar baixo a hipótese de eficiencia débil do mercado aplicada a un ETF tan líquido como SPY, e é coherente coa literatura que advirte de que a maioría dos backtests positivos en machine learning financeiro son artefactos de sobreaxuste.",
+        "paragraph2": "STAIR publica ese resultado en vez de escondelo. O obxectivo non era demostrar rendibilidade anormal: era construír e documentar a infraestrutura capaz de medilo con honestidade."
+      },
+      "block3": {
+        "heading": "Contexto e contacto",
+        "paragraph1": "STAIR funciona en produción sen supervisión desde finais de xuño de 2026: pipeline diario, readestramento mensual automático e API pública. Constrúeo e mantéñeo unha soa persoa. Comezou como Traballo de Fin de Grao en Ciencia e Enxeñaría de Datos na Universidade da Coruña.",
+        "contact": "Dúbidas, comentarios ou atopaches algo que non cadra? Escríbeme a <email>avarela@stair-tfg.me</email>."
+      },
+      "block4": {
+        "heading": "Blog técnico",
+        "paragraph": "No blog publícanse artigos técnicos sobre o deseño e a validación do proxecto: decisións de arquitectura, resultados dos experimentos e o que non funcionou.",
+        "linkText": "Ver os artigos"
+      },
+      "block5": {
+        "heading": "Quen construíu STAIR",
+        "paragraph": "STAIR construíuno Alejandro Varela en solitario. Na páxina do autor están as decisións técnicas e os resultados do proxecto.",
+        "linkText": "Sobre o autor"
+      }
+    },
+    "tour": {
+      "heading": "Percorre STAIR de principio a fin",
+      "intro": "Catro seccións, na orde en que se constrúe unha predición: dos datos que entran ao diñeiro que se gañaría ou perdería.",
+      "datos": {
+        "title": "Datos",
+        "description": "Os prezos do SPY, as features técnicas e macroeconómicas que alimentan os modelos, os seus tests estatísticos e o sentimento das noticias."
+      },
+      "modelos": {
+        "title": "Modelos",
+        "description": "Os 72 modelos co seu rendemento fóra de mostra, comparado con comprar e manter."
+      },
+      "predecir": {
+        "title": "Predicir",
+        "description": "Monta o teu propio pipeline: escolle os datos, configura un modelo e obtén a súa predición sobre o S&P 500."
+      },
+      "simulacion": {
+        "title": "Simulación",
+        "description": "Pon diñeiro enriba da mesa: reconstrúe un investimento desde o ano 2000 con custos de transacción e fiscalidade española, e comproba se o sinal dun modelo bate a comprar e manter."
+      },
+      "finaleEyebrow": "O final da historia",
+      "finaleCta": "Simular un investimento"
+    }
+  },
+  "blog": {
+    "title": "Blog",
+    "subtitle": "Artigos técnicos sobre o deseño, a validación e os resultados do proxecto.",
+    "empty": "Aínda non hai artigos publicados neste idioma.",
+    "backToList": "← Volver ao blog"
+  },
   "landing": {
+    "heroHeading": "Predición e análise do S&P 500 con machine learning",
     "tagline": "A recompensa de dar o seguinte paso cara á cima encóntrase en…",
     "tutorialBtn": "Tutorial",
     "directBtn": "Acceso directo",
@@ -636,6 +749,10 @@
   "predecir": {
     "title": "Predicir",
     "subtitle": "Deseña o teu pipeline: escolle os datos, configura o modelo e adestraa. O sistema mostrará as predicións forward.",
+    "resetConfirmTitle": "¿Restablecer a predición?",
+    "resetConfirmMessage": "Isto borrará a túa configuración e resultado actuais.",
+    "resetConfirmCancel": "Cancelar",
+    "resetConfirmAccept": "Confirmar",
     "pipeline": {
       "ariaLabel": "Pipeline de predición"
     },
@@ -649,19 +766,16 @@
           "daily": "Diaria",
           "weekly": "Semanal",
           "monthly": "Mensual"
-        },
-        "horizon": "Horizonte",
-        "horizonOpts": {
-          "h1": "1d",
-          "h5": "5d",
-          "h21": "21d",
-          "h63": "63d"
         }
       },
       "model": {
         "title": "Modelo",
         "subtitle": "Familia e configuración",
         "family": "Familia",
+        "regression": "Regresión",
+        "classification": "Clasificación",
+        "lowSignalTag": "sinal débil",
+        "classifierComingSoon": "clasificación — próximamente",
         "nSplits": "Splits CV",
         "expertMode": "Modo experto · hiperparámetros",
         "hyperparams": "Hiperparámetros",
@@ -683,7 +797,18 @@
         "subtitlePredict": "Resultado co modelo despregado",
         "startPredict": "Predicir",
         "toggleLabel": "Novo adestramento",
-        "dirtyHint": "Hiperparámetros modificados — restablece para volver a predicir"
+        "dirtyHint": "Hiperparámetros modificados — restablece para volver a predicir",
+        "reset": "Restablecer"
+      }
+    },
+    "horizonSelector": {
+      "label": "Horizonte do modelo",
+      "tooltipAria": "Que é o horizonte do modelo",
+      "tooltip": "Prazo ao que cada modelo foi adestrado para predicir. Hai un modelo distinto por horizonte: o de h=5 aprendeu a estimar o retorno acumulado dos próximos 5 períodos da granularidade escollida (días, semanas ou meses). Cambiar o horizonte cambia de modelo, non o número de pasos debuxados: sempre se amosa un único punto ao final dese prazo.",
+      "option": {
+        "daily": "{n} d",
+        "weekly": "{n} sem",
+        "monthly": "{n} mes"
       }
     },
     "progress": {
@@ -694,22 +819,22 @@
       "errorTitle": "Erro no adestramento",
       "errorDescription": "Non se puido completar o adestramento. Comproba o backend ou téntao de novo.",
       "unavailableTitle": "Adestramento non dispoñible",
-      "unavailableMsg": "O adestramento de novos modelos aínda non está dispoñible na versión pública. Estamos a traballar nilo. Mentres tanto, podes predicir cos modelos xa adestrados."
+      "unavailableMsg": "O adestramento de novos modelos aínda non está dispoñible na versión pública. Estamos a traballar nilo. Mentres tanto, podes predicir cos modelos xa adestrados.",
+      "cancel": "Cancelar",
+      "cancelling": "Cancelando…",
+      "cancelledTitle": "Reentrenamento cancelado",
+      "cancelledMsg": "Cancelaches este reentrenamento. Podes lanzar un novo cando queiras."
     },
     "results": {
       "title": "Resultados",
       "saveForSimulation": "Gardar para simulación",
       "dirAcc": "Precisión direccional",
-      "forwardLabel": "Horizonte forward: {n} días",
-      "forwardSliderAria": "Días de predición forward",
-      "lowReliabilityWarning": "A partir de 63 días forward: a fiabilidade estatística cae rapidamente. Úsao como exploración, non como guía de investimento.",
       "horizonLabels": {
         "h1": "Diario",
         "h5": "Semanal",
         "h21": "Mensual",
         "other": "{n} días"
-      },
-      "forwardLimitedNote": "Con h=21, só se mostra 1 paso forward. O iterated forecasting con features conxeladas non é estatisticamente válido máis aló do primeiro paso."
+      }
     },
     "chart": {
       "title": "Histórico vs predición",
@@ -717,7 +842,15 @@
       "forecast": "Predición",
       "errorTitle": "Erro ao cargar o gráfico",
       "errorDescription": "Non se puido combinar o histórico coa predición.",
-      "horizonNote": "Cada punto representa ~{h} días bursátiles"
+      "band1": "±1 RMSE",
+      "band2": "±2 RMSE",
+      "pointNote": {
+        "daily": "Un único punto: retorno acumulado predito a {h} días bolsistas desde o último peche ({from} → {to}).",
+        "weekly": "Un único punto: retorno acumulado predito a {h} semanas desde o último peche ({from} → {to}).",
+        "monthly": "Un único punto: retorno acumulado predito a {h} meses desde o último peche ({from} → {to})."
+      },
+      "bandNote": "Bandas: ±1 e ±2 RMSE out-of-sample do modelo, aplicados ao log-retorno e convertidos a prezo. O sombreado ábrese desde o último peche coñecido; só o seu extremo dereito é saída do modelo.",
+      "noBand": "Este modelo non ten RMSE out-of-sample dispoñible: amósase o punto sen banda de incerteza."
     },
     "save": {
       "title": "Gardar modelo",
@@ -732,10 +865,9 @@
       "title": "Predición · modelo despregado",
       "trainedAt": "Adestrado o {date}",
       "dirAcc": "Precisión direccional",
-      "forwardLabel": "Horizonte forward: {n} días",
-      "forwardSliderAria": "Días de predición forward",
-      "lowReliabilityWarning": "A partir de 63 días forward: a fiabilidade estatística cae rapidamente. Úsao como exploración, non como guía de investimento.",
-      "forwardLimitedNote": "Con h=21, só se mostra 1 paso forward. O iterated forecasting con features conxeladas non é estatisticamente válido máis aló do primeiro paso."
+      "degenerateWarning": "Este modelo está marcado como dexenerado: fóra de mostra as súas predicións son practicamente constantes e non conteñen información. Non leas o punto do gráfico como unha previsión.",
+      "lowSignalWarning": "Este modelo está marcado con sinal débil: o seu rendemento fóra de mostra non se distingue con claridade do azar. Toma a predición con moita cautela.",
+      "sharpeOos": "Sharpe OOS"
     }
   },
   "simulacion": {
@@ -756,23 +888,54 @@
       "transactionCost": "Custo por transacción",
       "buyThreshold": "Limiar de compra",
       "sellThreshold": "Limiar de venda",
+      "buyThresholdClf": "Limiar de probabilidade (compra)",
+      "sellThresholdClf": "Limiar de probabilidade (venda)",
       "sizingMethod": "Sizing",
       "allowShort": "Permitir posicións curtas",
       "granularityLabel": "Granularidade",
       "horizonLabel": "Horizonte",
       "run": "Executar simulación",
       "running": "Executando…",
+      "reset": "Restablecer",
+      "resetConfirmTitle": "¿Restablecer a simulación?",
+      "resetConfirmMessage": "Isto eliminará a túa simulación actual.",
+      "resetConfirmCancel": "Cancelar",
+      "resetConfirmAccept": "Confirmar",
       "errorCapital": "O capital inicial debe ser maior que 0.",
       "errorDates": "Debes seleccionar data de inicio e fin.",
       "errorDateOrder": "A data de inicio debe ser anterior á data de fin.",
+      "errorStartBeforeData": "Non hai datos antes do {date}: escolle unha data de inicio igual ou posterior.",
+      "errorEndAfterToday": "A data de fin non pode ser posterior a hoxe.",
+      "errorThresholdRange": "Os limiares de compra e venda deben estar entre {min} e {max}.",
+      "errorCommissionRange": "A comisión debe estar entre {min} e {max} bps.",
+      "errorSlippageRange": "O slippage debe estar entre {min} e {max} bps.",
+      "errorContributionCount": "O nº de achega en que comeza un tramo debe ser un número enteiro igual ou maior que 1.",
       "errorModel": "Selecciona un modelo para a estratexia de sinal.",
       "modelRegression": "Regresión",
       "modelClassification": "Clasificación",
+      "modelLowSignalTag": "sinal débil",
       "withdrawalWarning": "Incluíches retiradas de capital. Cada retirada xera vendas forzadas FIFO e pode producir un feito impoñible adicional reflectido no resumo fiscal.",
       "strategyModelSignal": "Sinal do modelo"
     },
     "broker": {
-      "defaultPreset": "Sistema (conservador)"
+      "defaultPreset": "Sistema (conservador)",
+      "title": "Custos de transacción",
+      "brokerLabel": "Bróker",
+      "customPreset": "Personalizado",
+      "commissionLabel": "Comisión (bps)",
+      "slippageLabel": "Slippage (bps)",
+      "totalLabel": "Total (todo incluído)",
+      "tooltipCommission": "Comisión que cobra o bróker por cada operación (compra ou venda), expresada en puntos básicos (1 bp = 0.01%). Nos presets verificados, o valor procede da páxina oficial do bróker.",
+      "tooltipSlippage": "Slippage: diferenza entre o prezo teórico (peche) e o prezo real de execución. Non pode ser 0: mesmo os creadores de mercado teñen spread bid/ask. Para SPY en horario habitual, o típico son 1-2 bps. Mínimo permitido: {min} bps.",
+      "tooltipTotal": "Total con todo incluído (comisión + slippage). Referencia: Trade Republic ~3.5 bps, IBKR ~6 bps, ING ~12 bps, sistema (predeterminado) 7 bps. Fonte: López de Prado (2018) cap. 11; Frazzini-Israel-Moskowitz (2015).",
+      "infoAriaLabel": "Información",
+      "brokerDetailsAriaLabel": "Detalles do bróker",
+      "verifiedOn": "Verificado: {date}",
+      "officialFeesLink": "Ver comisións oficiais →",
+      "slippageMinError": "Mínimo: {min} bps. O slippage non pode ser 0 (o spread bid/ask sempre existe).",
+      "badgeTotalLabel": "Custos totais:",
+      "badgeTotalValue": "{total} € ({pct}% do capital)",
+      "badgeBreakdown": "Comisión: {commission} € · Slippage: {slippage} €"
     },
     "chart": {
       "title": "Evolución da carteira",
@@ -784,14 +947,14 @@
       "title": "Métricas de rendemento",
       "totalReturn": "Retorno total",
       "annualizedReturn": "Retorno anualizado",
-      "sharpe": "Sharpe Ratio",
+      "sharpe": "Sharpe do backtest",
       "maxDrawdown": "Máx. Drawdown",
       "alpha": "Alpha vs benchmark",
       "nTrades": "Nº operacións",
       "beatsBenchmark": "Bate ao benchmark",
       "losesBenchmark": "Por baixo do benchmark",
       "matchesBenchmark": "Igual ao benchmark",
-      "sharpeTooltip": "Sharpe Ratio (Sharpe, 1966): exceso de retorno por unidade de risco (desviación típica). Un valor > 1 é xeralmente considerado bo; > 2 é excelente.",
+      "sharpeTooltip": "Sharpe calculado sobre o período simulado, con custos de transacción e fiscalidade incluídos. Non é comparable directamente co «Sharpe OOS» da ficha do modelo, que mide o sinal fóra de mostra sen custos nin impostos. Referencia (Sharpe, 1966): exceso de retorno por unidade de risco.",
       "drawdownTooltip": "Máxima caída desde un pico ata o val máis baixo subseguinte (Magdon-Ismail & Atiya, 2004). Mide o peor escenario de perda experimentado.",
       "alphaTooltip": "Alpha (Fama, 1970): retorno da estratexia por riba do benchmark pasivo (Buy & Hold). Un alpha positivo indica habilidade de xeración de valor sobre o mercado.",
       "adjustedReturnsTitle": "Rendibilidade axustada",
@@ -802,7 +965,10 @@
       "capitalFlowsTitle": "Fluxos de capital",
       "totalContributed": "Capital achegado total",
       "totalWithdrawn": "Capital retirado total",
-      "taxFromWithdrawals": "Imposto por retiradas"
+      "taxFromWithdrawals": "Imposto por retiradas",
+      "mwrHeadline": "TIR (rendibilidade real do investidor)",
+      "annualizedOnContributed": "Anualizada sobre o achegado",
+      "demoBadge": "Exemplo"
     },
     "tax": {
       "title": "Fiscalidade española",
@@ -817,7 +983,8 @@
         "rate": "Tipo",
         "tax": "Cota"
       },
-      "legalNote": "Simulación orientativa baseada nos tramos do IRPF 2024 para rendas do aforro. Non constitúe asesoramento fiscal. Consulte un asesor fiscal cualificado antes de tomar decisións de investimento."
+      "legalNote": "Simulación orientativa baseada nos tramos do IRPF 2024 para rendas do aforro. Non constitúe asesoramento fiscal. Consulte un asesor fiscal cualificado antes de tomar decisións de investimento.",
+      "simplifiedNote": "Cálculo simplificado: aplica os tramos do IRPF unha soa vez sobre a ganancia de todo o período, sen exercicios anuais nin compensación de perdas a catro anos. É orientativo, non asesoramento fiscal."
     },
     "contributions": {
       "title": "Achegas periódicas",
@@ -848,19 +1015,31 @@
       "analyzing": "Xerando análise…",
       "title": "Análise IA",
       "footer": "Xerado por Groq · llama-3.3-70b",
-      "error": "Erro ao xerar a análise."
+      "error": "Erro ao xerar a análise.",
+      "demoDisabled": "A análise con IA non está dispoñible para o resultado de exemplo."
     },
     "tooltips": {
       "equityChart": "Mostra o valor total da carteira ao longo do tempo, incluíndo o efecto das compras, vendas e impostos aplicados segundo o réxime fiscal seleccionado. A liña de puntos é o benchmark Buy & Hold co mesmo capital inicial.",
       "drawdownChart": "O drawdown mide a caída dende o máximo histórico da carteira ata o val máis baixo antes de recuperarse. Un drawdown de -8% significa que nese momento a carteira valía un 8% menos que o seu pico anterior. Canto menor en valor absoluto, máis estable é a estratexia.",
       "taxRegime": "Define como se calculan os impostos sobre as ganancias realizadas. IRPF Individual aplica tramos progresivos do 19% ao 27%. IS PYME aplica un tipo fixo do 23%. IS Xeral aplica un tipo fixo do 25%.",
       "modelSelector": "O modelo ML que xera os sinais de compra/venda. A métrica mostrada indica a súa precisión histórica fóra de mostra (OOS): Directional Accuracy para modelos de regresión, AUC-ROC para clasificadores.",
+      "modelDegenerateTooltip": "Este modelo está dexenerado (predí un valor case constante); a súa simulación non reflicte unha estratexia real.",
+      "modelLowSignalTooltip": "Este modelo ten sinal débil: predí con moi pouca variación ou confianza. Pode usarse, pero os seus resultados deben interpretarse con cautela.",
       "transactionCost": "Custo aplicado a cada operación de compra ou venda, expresado como porcentaxe do importe. Inclúe comisións do broker e spread bid-ask. Valor típico: 0.1%.",
       "buyThreshold": "Limiar mínimo de retorno predito para executar unha compra. Só aplica á estratexia de sinal do modelo. Un limiar maior reduce o número de operacións pero pode mellorar a calidade dos sinais.",
       "sellThreshold": "Limiar mínimo (en valor absoluto) de retorno predito negativo para executar unha venda. Só aplica á estratexia de sinal do modelo.",
+      "buyThresholdClf": "Probabilidade mínima de suba (P(suba), entre 0 e 1) que debe predicir o clasificador para executar unha compra. Só aplica á estratexia de sinal do modelo con modelos de clasificación.",
+      "sellThresholdClf": "Probabilidade de suba (P(suba), entre 0 e 1) por debaixo da cal se executa unha venda ou posición curta. Só aplica á estratexia de sinal do modelo con modelos de clasificación.",
       "sizingMethod": "Determina que fracción do capital dispoñible se inviste en cada operación. 'Full' inviste o 100%. 'Fraction' usa unha porcentaxe fixa. 'Kelly' aplica o Criterio de Kelly para maximizar o crecemento a longo prazo.",
       "allowShort": "Permite que a estratexia tome posicións curtas (apostar á baixada) cando o sinal do modelo é negativo. Se está desactivado, os sinais negativos simplemente non executan compra pero non abren cortos."
-    }
+    },
+    "inSampleWarningDated": "O modelo adestrouse o {date} con todo o histórico dispoñible: o período simulado anterior a esa data é dentro de mostra e sobrestima o resultado real.",
+    "inSampleWarningGeneric": "Este resultado usa o sinal dun modelo adestrado con datos históricos: parte do período simulado pode ser dentro de mostra e sobrestimar o resultado real.",
+    "dataStartNotice": "Non hai datos antes do {actual}: pediches comezar o {requested}, así que a simulación comeza na primeira data dispoñible.",
+    "dataEndNotice": "Non hai datos despois do {actual}: pediches rematar o {requested}, así que a simulación remata na última data dispoñible.",
+    "dataRangeNotice": "Só hai datos do {actualStart} ao {actualEnd}: pediches do {requestedStart} ao {requestedEnd}, así que a simulación cobre unicamente o período dispoñible.",
+    "demoLoginMsg": "Estás a ver un resultado de exemplo. Inicia sesión para executar a túa propia simulación.",
+    "demoLoadError": "Non se puido cargar o resultado de exemplo."
   },
   "hyperparamDefs": {
     "baseline_mean": {
@@ -959,6 +1138,22 @@
       "colsample_bytree": {
         "label": "Submostrado de columnas",
         "desc": "Fracción de features usadas en cada árbore. Equivalente ao max_features de Random Forest. 0.8 = 80% das features por árbore."
+      },
+      "min_child_weight": {
+        "label": "Min child weight",
+        "desc": "Peso mínimo de instancias nunha folla. Máis alto = máis conservador, evita divisións sobre poucos datos."
+      },
+      "gamma": {
+        "label": "Gamma",
+        "desc": "Redución mínima de perda esixida para dividir un nodo. Máis alto = árbores máis simples."
+      },
+      "reg_alpha": {
+        "label": "Reg alpha (L1)",
+        "desc": "Regularización L1 sobre os pesos. Empuxa pesos a cero (selección de variables)."
+      },
+      "reg_lambda": {
+        "label": "Reg lambda (L2)",
+        "desc": "Regularización L2 sobre os pesos. Penaliza pesos grandes, suaviza o modelo."
       },
       "random_state": {
         "label": "Semente aleatoria",
@@ -1168,13 +1363,265 @@
       }
     }
   },
+  "auth": {
+    "nav": {
+      "login": "Iniciar sesión",
+      "logout": "Pechar sesión"
+    },
+    "login": {
+      "title": "Inicia sesión",
+      "email": "Email",
+      "password": "Contrasinal",
+      "submit": "Entrar",
+      "submitting": "Entrando…",
+      "noAccount": "Non tes conta?",
+      "registerLink": "Rexístrate",
+      "forgotLink": "Esqueciches o contrasinal?",
+      "resetSuccess": "O teu contrasinal cambiouse. Xa podes iniciar sesión co novo.",
+      "verifiedSuccess": "O teu email verificouse. Xa podes iniciar sesión.",
+      "captchaError": "Non se puido verificar o captcha. Téntao de novo.",
+      "rateLimited": "Demasiados intentos fallidos. Poderás tentalo de novo dentro dun anaco.",
+      "rateLimitedWithTime": "Demasiados intentos fallidos. Poderás tentalo de novo a partir das {time}."
+    },
+    "passwordReset": {
+      "title": "Recupera o teu contrasinal",
+      "email": "Email",
+      "submitRequest": "Enviar código",
+      "submittingRequest": "Enviando…",
+      "requestError": "Non se puido verificar o captcha. Téntao de novo.",
+      "codeSent": "Se ese enderezo está rexistrado, recibirás un código de 6 díxitos.",
+      "code": "Código",
+      "newPassword": "Contrasinal novo",
+      "passwordHint": "Mínimo 8 caracteres.",
+      "unsubscribeWarning": "Non premas «Darse de baixa» nese correo: deixarías de recibir os códigos de recuperación. Se xa o fixeches, escribe a contact@stair-tfg.me",
+      "submitConfirm": "Cambiar contrasinal",
+      "submittingConfirm": "Cambiando…",
+      "errorGeneric": "Código non válido ou caducado.",
+      "backToRequest": "Pedir outro código",
+      "backToLogin": "Volver a iniciar sesión"
+    },
+    "register": {
+      "title": "Crea a túa conta",
+      "email": "Email",
+      "password": "Contrasinal",
+      "passwordHint": "Mínimo 8 caracteres.",
+      "submit": "Crear conta",
+      "submitting": "Creando conta…",
+      "haveAccount": "Xa tes conta?",
+      "loginLink": "Inicia sesión",
+      "captchaError": "Non se puido verificar o captcha. Téntao de novo.",
+      "legalNotice": "Ao crear a túa conta aceptas os <terms>Termos de uso</terms> e confirmas ter lido a <privacy>Política de privacidade</privacy>."
+    },
+    "errors": {
+      "loginFailed": "Non se puido iniciar sesión. Comproba as túas credenciais.",
+      "registerFailed": "Non se puido completar o rexistro.",
+      "generic": "Ocorreu un erro. Téntao de novo.",
+      "captchaLoadError": "Non se puido cargar a verificación de seguridade. Pode deberse a un bloqueador de anuncios ou á conexión de rede: recarga a páxina ou escríbenos a contact@stair-tfg.me."
+    },
+    "gate": {
+      "optimizeMsg": "Inicia sesión para lanzar a optimización.",
+      "retrainMsg": "Inicia sesión para reentrenar o modelo.",
+      "loginCta": "Iniciar sesión",
+      "emailVerificationMsg": "Verifica o teu email para continuar.",
+      "verifyEmailCta": "Verificar email",
+      "simulateMsg": "Inicia sesión para executar a simulación.",
+      "aiAnalysisMsg": "Inicia sesión para xerar a análise con IA."
+    },
+    "emailVerification": {
+      "title": "Verifica o teu email",
+      "email": "Email",
+      "submitRequest": "Enviar código",
+      "submittingRequest": "Enviando…",
+      "requestError": "Non se puido verificar o captcha. Téntao de novo.",
+      "codeSent": "Se ese enderezo ten unha conta pendente de verificar, recibirás un código de 6 díxitos.",
+      "codeLabel": "Código",
+      "deliveryHint": "Pode tardar un par de minutos en chegar. Revisa tamén o cartafol de spam. Se aínda así non che chega, pide outro código — caduca aos 30 minutos. Se non chega ningún código, escríbenos a contact@stair-tfg.me.",
+      "unsubscribeWarning": "Non premas «Darse de baixa» nese correo: deixarías de recibir os códigos de verificación. Se xa o fixeches, escribe a contact@stair-tfg.me",
+      "errorGeneric": "Código non válido ou caducado.",
+      "submitConfirm": "Verificar",
+      "submittingConfirm": "Verificando…",
+      "resendLabel": "Reenviar código",
+      "resendIn": "Reenviar en {s}s",
+      "backToRequest": "Pedir outro código"
+    },
+    "passwordVisibility": {
+      "show": "Amosar contrasinal",
+      "hide": "Agochar contrasinal"
+    }
+  },
+  "legal": {
+    "avisoLegal": {
+      "title": "Aviso legal",
+      "lastUpdated": "Última actualización: xullo de 2026",
+      "sections": [
+        {
+          "heading": "1. Titular do sitio",
+          "body": "STAIR é un proxecto académico persoal, desenvolvido por Alejandro Varela Vázquez como Traballo de Fin de Grao na Universidade da Coruña (UDC). Non se trata dunha sociedade mercantil nin dunha entidade financeira rexistrada. Para calquera consulta, contacto: avarela@stair-tfg.me."
+        },
+        {
+          "heading": "2. Obxecto e natureza do sitio",
+          "body": "Este sitio web (stair-tfg.me) ofrece ferramentas de análise de datos, modelos de aprendizaxe automática e simulacións sobre o índice S&P 500 con fins exclusivamente académicos, educativos e de demostración técnica. Non presta servizos de investimento, asesoramento financeiro, xestión de carteiras nin intermediación en mercados de valores."
+        },
+        {
+          "heading": "3. Condicións de uso",
+          "body": "O acceso e uso deste sitio é gratuíto e atribúe a condición de usuario, o que implica a aceptación das condicións incluídas neste aviso legal. O usuario comprométese a facer un uso axeitado do sitio e a non empregalo para actividades ilícitas, lesivas de dereitos de terceiros ou contrarias á boa fe."
+        },
+        {
+          "heading": "4. Propiedade intelectual",
+          "body": "O código, deseño, textos, marca «STAIR» e demais contidos orixinais deste sitio son propiedade do seu autor, salvo que se indique o contrario. Os datos de mercado e demais información financeira de terceiros amosada no sitio pertencen ás súas respectivas fontes e móstranse con fins informativos."
+        },
+        {
+          "heading": "5. Exclusión de responsabilidade",
+          "body": "As predicións, backtests e simulacións ofrecidas por STAIR son resultado de modelos experimentais desenvolvidos nun contexto académico. NON constitúen asesoramento financeiro nin recomendación de investimento. O autor non garante a exactitude, dispoñibilidade continua nin ausencia de erros do sitio, e non se responsabiliza das decisións que o usuario adopte baseándose no seu contido."
+        },
+        {
+          "heading": "6. Lexislación aplicable",
+          "body": "Este aviso legal réxese pola lexislación española. Calquera controversia derivada do uso do sitio someterase aos xulgados e tribunais que correspondan conforme á normativa vixente."
+        }
+      ]
+    },
+    "privacidad": {
+      "title": "Política de privacidade",
+      "lastUpdated": "Última actualización: setembro de 2026",
+      "sections": [
+        {
+          "heading": "1. Responsable do tratamento",
+          "body": "O responsable do tratamento dos datos persoais recollidos en stair-tfg.me é Alejandro Varela Vázquez, no marco dun proxecto académico (Traballo de Fin de Grao, UDC). Contacto: avarela@stair-tfg.me."
+        },
+        {
+          "heading": "2. Datos que se recollen",
+          "body": "Ao crear unha conta recóllense o correo electrónico e un contrasinal, que se almacena de forma cifrada (hash) e nunca en texto plano, xunto coa data de alta e o estado de verificación do correo. Facilitar o correo e o contrasinal é necesario para rexistrarse: sen eles non é posible crear a conta. Durante o uso do servizo trátanse ademais os datos técnicos de cada sesión iniciada (datas e axente de usuario do navegador), os códigos dun só uso de verificación de correo e de recuperación de contrasinal, que se gardan cifrados, e os intentos fallidos de inicio de sesión, que se rexistran mediante un identificador derivado criptograficamente do correo, nunca co correo en claro. Non se solicitan outros datos persoais (nome, enderezo, datos de pagamento, etc.)."
+        },
+        {
+          "heading": "3. Finalidade do tratamento",
+          "body": "Os datos úsanse exclusivamente para crear e xestionar a conta de usuario, manter a sesión iniciada (mediante un token de acceso en memoria e unha cookie técnica httpOnly de renovación de sesión), dar acceso a funcionalidades como o adestramento ou a simulación de modelos, enviar os correos necesarios para o servizo (códigos de verificación e de recuperación de contrasinal, e avisos de seguridade sobre a conta) e protexer a plataforma fronte a abusos e accesos non autorizados. Non se envían comunicacións comerciais."
+        },
+        {
+          "heading": "4. Base legal",
+          "body": "O tratamento necesario para crear e xestionar a conta, manter a sesión, dar acceso ás funcionalidades e enviar os correos propios do servizo baséase na execución dos Termos de uso que o usuario acepta ao rexistrarse (art. 6.1.b do RGPD). As medidas de seguridade —a verificación antiabuso dos formularios, o límite de intentos fallidos de inicio de sesión e o aviso ao titular cando se tenta rexistrar un correo que xa ten conta— baséanse no interese lexítimo do responsable en protexer a plataforma e as contas dos seus usuarios (art. 6.1.f do RGPD). O usuario pode opoñerse a este tratamento escribindo a avarela@stair-tfg.me."
+        },
+        {
+          "heading": "5. Cookies",
+          "body": "STAIR utiliza dúas cookies, ambas técnicas e necesarias para o funcionamento do sitio, polo que están exentas do deber de solicitar consentimento previo: NEXT_LOCALE, que se establece en calquera visita —tamén sen ter iniciada sesión— para lembrar o idioma escollido (Path=/, SameSite=Lax, sen HttpOnly); e refresh_token, que só se establece ao iniciar sesión, para renovar a sesión sen volver pedir as credenciais (HttpOnly, Secure, SameSite=Lax, Path=/api/v1/auth, caducidade de 7 días). Non se utilizan cookies de analítica, publicidade nin seguimento de terceiros."
+        },
+        {
+          "heading": "6. Conservación dos datos",
+          "body": "Os datos da conta e das súas sesións consérvanse mentres a conta permaneza activa e elimínanse xunto con ela. Os códigos de verificación e de recuperación deixan de ser válidos aos 30 e 10 minutos de emitirse, respectivamente, e os rexistros de intentos fallidos de inicio de sesión elimínanse ás 24 horas. O usuario pode solicitar en calquera momento a eliminación da súa conta e dos datos asociados escribindo a avarela@stair-tfg.me."
+        },
+        {
+          "heading": "7. Cesión a terceiros",
+          "body": "Non se ceden nin venden datos persoais a terceiros. Ao tratarse dun proxecto académico sen fins comerciais, non existen transferencias de datos con fins publicitarios nin de monetización."
+        },
+        {
+          "heading": "8. Encargados do tratamento",
+          "body": "Para prestar o servizo recórrese aos seguintes encargados do tratamento, que tratan os datos por conta do responsable: Hetzner Online GmbH (Alemaña), que aloxa o servidor e a base de datos nun centro de datos situado en Finlandia; Vercel Inc. (EE. UU.), que aloxa a web, encamiña cara ao servidor as peticións da aplicación —incluídas as de rexistro e inicio de sesión— e proporciona Vercel Analytics, que non utiliza cookies nin identificadores persistentes e recolle unicamente estatísticas de uso agregadas e anónimas; Cloudflare, Inc. (EE. UU.), que protexe e encamiña o tráfico cara ao servidor e proporciona Cloudflare Turnstile, a verificación antiabuso dos formularios de rexistro, acceso, recuperación de contrasinal e verificación de correo, que procesa o enderezo IP e sinais do navegador coa única finalidade de distinguir persoas de bots, sen fins publicitarios; e Brevo (Francia), que envía os correos do servizo. Vercel e Cloudflare poden tratar datos en Estados Unidos; esas transferencias ampáranse na súa adhesión ao Marco de Privacidade de Datos UE-EE. UU. (EU-U.S. Data Privacy Framework)."
+        },
+        {
+          "heading": "9. Dereitos do usuario",
+          "body": "O usuario pode exercer os seus dereitos de acceso, rectificación, supresión, oposición, limitación do tratamento e portabilidade escribindo a avarela@stair-tfg.me, indicando o dereito que desexa exercer."
+        },
+        {
+          "heading": "10. Dereito a reclamar ante a autoridade de control",
+          "body": "Se consideras que o tratamento dos teus datos persoais non se axusta á normativa vixente, podes presentar unha reclamación ante a Axencia Española de Protección de Datos (AEPD), C/ Jorge Juan 6, 28001 Madrid, ou a través da súa sede electrónica en www.aepd.es."
+        },
+        {
+          "heading": "11. Seguridade",
+          "body": "Os contrasinais almacénanse cifrados e o acceso aos datos está restrinxido. Ningún sistema é completamente inmune a incidentes de seguridade; ante calquera sospeita de acceso non autorizado recoméndase cambiar o contrasinal e contactar co responsable."
+        }
+      ]
+    },
+    "terminos": {
+      "title": "Termos de uso",
+      "lastUpdated": "Última actualización: xullo de 2026",
+      "sections": [
+        {
+          "heading": "1. Aceptación",
+          "body": "O acceso e uso de STAIR implica a aceptación destes termos de uso. Se non estás de acordo con eles, non debes utilizar o sitio."
+        },
+        {
+          "heading": "2. Natureza do servizo",
+          "body": "STAIR é unha plataforma de investigación e demostración técnica desenvolvida no marco dun Traballo de Fin de Grao. Os modelos de predición, backtests e simulacións que ofrece son experimentais e NON constitúen asesoramento financeiro, recomendación de investimento nin invitación a operar nos mercados. As rendibilidades pasadas non garanten resultados futuros."
+        },
+        {
+          "heading": "3. Contas de usuario",
+          "body": "Para acceder a determinadas funcionalidades é necesario rexistrarse cun correo electrónico e un contrasinal. O usuario é responsable de manter a confidencialidade das súas credenciais e de toda actividade realizada dende a súa conta."
+        },
+        {
+          "heading": "4. Uso aceptable",
+          "body": "O usuario comprométese a non utilizar o sitio con fins ilícitos, a non intentar vulnerar a súa seguridade, a non automatizar accesos masivos que degraden o servizo, e a non facer un uso da plataforma que induza a erro sobre a súa natureza académica."
+        },
+        {
+          "heading": "5. Dispoñibilidade do servizo",
+          "body": "Ao tratarse dun proxecto académico sen infraestrutura comercial, non se garante dispoñibilidade continua nin un nivel de servizo determinado. O sitio pode sufrir interrupcións, mantementos ou cambios sen aviso previo."
+        },
+        {
+          "heading": "6. Limitación de responsabilidade",
+          "body": "O autor non se fai responsable de perdas económicas, directas ou indirectas, derivadas do uso da información, predicións ou simulacións ofrecidas por STAIR. Calquera decisión de investimento é responsabilidade exclusiva do usuario."
+        },
+        {
+          "heading": "7. Propiedade intelectual",
+          "body": "Todo o contido do sitio (código, deseño, textos, marca) é propiedade do seu autor, salvo indicación en contrario, e non pode reproducirse nin distribuírse sen autorización expresa."
+        },
+        {
+          "heading": "8. Modificacións",
+          "body": "Estes termos poden actualizarse para reflectir cambios no servizo ou na normativa aplicable. A versión vixente será sempre a publicada nesta páxina."
+        },
+        {
+          "heading": "9. Lexislación aplicable",
+          "body": "Estes termos réxense pola lexislación española."
+        }
+      ]
+    }
+  },
   "footer": {
     "tagline": "Plataforma de análise e predición do S&P 500",
-    "udc": "Proxecto nado como Traballo de Fin de Grao na Universidade da Coruña (UDC).",
+    "udc": "Construído por Alejandro Varela. Ciencia e Enxeñaría de Datos, UDC.",
     "contact": "Contacto",
     "links": "Ligazóns",
+    "legalLinks": {
+      "avisoLegal": "Aviso legal",
+      "privacidad": "Privacidade",
+      "terminos": "Termos de uso"
+    },
     "comingSoon": "Proximamente",
     "disclaimer": "STAIR é unha plataforma de investigación desenvolvida no ámbito académico. A información, predicións e simulacións que ofrece NON constitúen asesoramento financeiro, recomendación de investimento nin invitación a operar nos mercados. As rendibilidades pasadas non garanten resultados futuros. Calquera decisión de investimento é responsabilidade exclusiva do usuario.",
     "copyright": "© 2026 Alejandro Varela"
+  },
+  "about": {
+    "h1": "Alejandro Varela Vázquez",
+    "tagline": "Ciencia e Enxeñaría de Datos, Universidade da Coruña. Vivo en Turku, Finlandia. Construín STAIR e mantéñoo en marcha.",
+    "notADemo": {
+      "title": "Non é unha demo",
+      "body": "STAIR leva en produción sen supervisión desde finais de xuño de 2026: pipeline diario, 72 modelos en produción, readestramento mensual automático con promoción verificada, unha API pública e un frontend multilingüe. Entregueino como Traballo de Fin de Grao e o sistema seguiu en marcha. Unha soa persoa construíuno, despregouno e arránxao cando falla. Tempo desde o primeiro commit ata produción: dous meses e medio."
+    },
+    "threeThings": {
+      "title": "Tres cousas que paga a pena saber",
+      "item1": {
+        "title": "Un bug corrompeu en silencio oito meses de datos.",
+        "body": "Ningún test detectouno. Ningún monitor sinalouno. Era invisible porque todas as comprobacións que tiña verificaban que o sistema respondía, non que respondía correctamente. A cobertura non é o mesmo que saber que estás a cubrir."
+      },
+      "item2": {
+        "title": "Busca de hiperparámetros: 8 h 23 min fronte a 4 minutos.",
+        "body": "Optimizar seis redes neuronais levou 8 h 23 min. Os modelos de árbores equivalentes leváronse 4 minutos, nun servidor de 2 vCPU / 3,8 GB. Cando o cómputo é unha restrición real e non unha liña na factura da nube, escoller o modelo é unha decisión de enxeñaría antes que estatística."
+      },
+      "item3": {
+        "title": "A maioría dos modelos non baten a comprar e manter.",
+        "body": "Ningún dos 72 bate de forma robusta a liña base unha vez descontados os custos de transacción. Ese resultado está na <home>portada deste sitio</home>, non enterrado nun anexo. Construír a infraestrutura para medilo con honestidade era o obxectivo."
+      }
+    },
+    "connect": {
+      "stackTitle": "Stack",
+      "stack": {
+        "item1": "PostgreSQL 14",
+        "item2": "Python · Prefect · pandas · SQLAlchemy",
+        "item3": "scikit-learn · XGBoost · PyTorch",
+        "item4": "FastAPI",
+        "item5": "Next.js · TypeScript"
+      },
+      "linksTitle": "Ligazóns",
+      "github": "GitHub",
+      "linkedin": "LinkedIn",
+      "email": "avarela@stair-tfg.me"
+    }
   }
 }

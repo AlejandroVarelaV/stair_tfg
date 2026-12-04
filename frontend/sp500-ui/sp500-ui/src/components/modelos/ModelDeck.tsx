@@ -4,7 +4,7 @@ import { useMemo } from "react";
 import { useTranslations, useLocale } from "next-intl";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
-import { ErrorState, Skeleton } from "@/components/common";
+import { ErrorState, RevealOnView, Skeleton } from "@/components/common";
 import { ModelDeckCard } from "./ModelDeckCard";
 import { useModelsList, useModelsPerformance } from "@/lib/api/hooks";
 import { aggregateAcrossHorizons } from "@/lib/utils/models-aggregate";
@@ -120,7 +120,7 @@ export function ModelDeck() {
   return (
     <section className="space-y-6">
       {/* Selector de granularidad */}
-      <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-3 sm:justify-center">
+      <div className="flex flex-col items-center gap-1 sm:flex-row sm:gap-3 sm:justify-center">
         <span className="text-[11px] uppercase tracking-widest text-[var(--text-muted)] font-display font-semibold">
           {t("granularityLabel")}
         </span>
@@ -160,22 +160,27 @@ export function ModelDeck() {
           role="list"
           className="grid gap-6 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 justify-items-center items-start"
         >
-          {decks.map((d) => (
-            <Link
-              key={d.name}
-              href={`/${locale}/modelos/${d.name}?granularity=${granularity}`}
-              role="listitem"
-              className="rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
-              aria-label={t("openDetail", { name: t(`families.${d.name}`) })}
-            >
-              <ModelDeckCard
-                name={d.name}
-                meta={d.meta}
-                perf={d.perf}
-                isGlobalBest={d.isGlobalBest}
-                bAndHSharpes={bAndHSharpes}
-              />
-            </Link>
+          {decks.map((d, i) => (
+            // role="listitem" va en el envoltorio: sobre el <a> anulaba su rol de enlace.
+            <RevealOnView key={d.name} index={i} role="listitem">
+              <Link
+                href={`/${locale}/modelos/${d.name}?granularity=${granularity}`}
+                className={
+                  "group block rounded-[14px] cursor-pointer transition-shadow duration-200 " +
+                  "hover:ring-2 hover:ring-[var(--accent)] " +
+                  "focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[var(--accent)]"
+                }
+                aria-label={t("openDetail", { name: t(`families.${d.name}`) })}
+              >
+                <ModelDeckCard
+                  name={d.name}
+                  meta={d.meta}
+                  perf={d.perf}
+                  isGlobalBest={d.isGlobalBest}
+                  bAndHSharpes={bAndHSharpes}
+                />
+              </Link>
+            </RevealOnView>
           ))}
         </div>
       )}

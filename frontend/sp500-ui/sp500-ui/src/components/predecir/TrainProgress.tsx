@@ -1,7 +1,7 @@
 "use client";
 
 import { useTranslations } from "next-intl";
-import { Card, ErrorState } from "@/components/common";
+import { Card, ErrorState, Button } from "@/components/common";
 import { Loader2 } from "lucide-react";
 import type { RetrainStatusResponse } from "@/lib/api/types";
 
@@ -10,9 +10,22 @@ interface Props {
   isPending: boolean;
   isError: boolean;
   errorMsg: string | null;
+  /** Visible solo mientras el job es cancelable (queued/running). */
+  showCancelButton?: boolean;
+  /** true tras pulsar cancelar y hasta que el polling vea el estado terminal. */
+  cancelPending?: boolean;
+  onCancel?: () => void;
 }
 
-export function TrainProgress({ status, isPending, isError, errorMsg }: Props) {
+export function TrainProgress({
+  status,
+  isPending,
+  isError,
+  errorMsg,
+  showCancelButton,
+  cancelPending,
+  onCancel,
+}: Props) {
   const t = useTranslations("predecir.progress");
 
   if (isError) {
@@ -47,6 +60,16 @@ export function TrainProgress({ status, isPending, isError, errorMsg }: Props) {
             </p>
           )}
         </div>
+        {showCancelButton && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={cancelPending}
+            onClick={onCancel}
+          >
+            {cancelPending ? t("cancelling") : t("cancel")}
+          </Button>
+        )}
       </div>
 
       <div

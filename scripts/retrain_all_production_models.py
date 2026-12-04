@@ -4,8 +4,11 @@ scripts/retrain_all_production_models.py
 Reentrena toda la suite de modelos de producción con:
   - Tres fuentes de sentimiento (AV + Finnhub + GDELT)
   - Modelo de costes de transacción (integrado en el backtest)
-  - Hiperparámetros optimizados via Optuna (si --use-optuna y hay estudio previo)
-    o defaults/mini-grid del modelo (modo --no-optuna por defecto)
+  - Hiperparámetros calculados desde cero en cada reentreno: HPO NESTED
+    dentro del walk-forward (--use-optuna — cada fold optimiza y evalúa con
+    su propio split, nunca se reutilizan best_hyperparams guardados de un
+    estudio Optuna anterior) o defaults/mini-grid del modelo (--no-optuna,
+    modo por defecto). Cero leakage en ambos modos.
 
 IDEMPOTENTE:
   Si ya existe un .pkl entrenado HOY para un combo dado, se salta.
@@ -19,8 +22,8 @@ MODOS DE EJECUCIÓN:
   # Pasada rápida (default): solo defaults, ~15 min para 30 modelos daily
   python scripts/retrain_all_production_models.py --no-optuna
 
-  # Solo modelos arbóreos con Optuna (requiere estudios previos):
-  python scripts/retrain_all_production_models.py --use-optuna --optuna-only-trees
+  # HPO nested solo en árboles+lineales (sin redes — ver --hpo-scope):
+  python scripts/retrain_all_production_models.py --use-optuna --hpo-scope no-networks
 
   # Granularidad específica:
   python scripts/retrain_all_production_models.py --no-optuna --granularity daily
@@ -33,7 +36,7 @@ REGISTRO:
   con: git_commit, hyperparams, métricas OOS, ruta del pkl.
 
 USO:
-  cd /home/stair/TFG/version_final
+  cd $HOME/TFG/version_final
   source venv/bin/activate
   DATABASE_URL=postgresql://... python scripts/retrain_all_production_models.py --no-optuna
 """
@@ -81,9 +84,26 @@ DAILY_MODELS = [
 
 TREE_MODELS = {"xgboost", "xgboost_clf", "random_forest", "random_forest_clf"}
 SEQUENCE_MODELS = {"lstm", "gru"}
-# Modelos que reciben HPO nested en granularity=daily.
+# Modelos que pueden recibir HPO nested en granularity=daily.
 # Baseline y stacking van siempre en run default (configs fijas).
 HPO_MODELS = TREE_MODELS | {"ridge", "lasso"} | SEQUENCE_MODELS
+
+# Alcance del HPO (--hpo-scope). Medición en Hetzner CX23 (2 vCPU, HPO nested
+# real): 12 combos daily de árboles = 248 min (random_forest_clf 145,
+# random_forest 93, xgboost 5.4, xgboost_clf 3.9); los 6 combos daily de
+# redes (lstm+gru) = 503 min — más que los árboles solos, porque Optuna elige
+# lookback=29 para gru en vez del 5 por defecto. Decisión: las redes quedan
+# FUERA del HPO, siempre van con defaults (siguen calculándose desde cero
+# cada reentreno — cero leakage, solo que sin búsqueda de hiperparámetros).
+# 'no-networks' es el scope que usa el reentreno mensual: scripts/
+# monthly_retrain.py lo lanza cada mes como pasada informativa (run_tag='hpo',
+# MODEL_DIR=models/hpo/) que NO se sirve — la web sirve siempre la variante
+# 'default'. El HPO ya no es trimestral.
+HPO_SCOPES: Dict[str, frozenset] = {
+    "all": frozenset(HPO_MODELS),
+    "no-networks": frozenset(HPO_MODELS - SEQUENCE_MODELS),
+    "trees": frozenset(TREE_MODELS),
+}
 
 HORIZONS: List[int] = [1, 5, 21]
 GRANULARITIES: List[str] = ["daily", "weekly", "monthly"]
@@ -359,7 +379,10 @@ def parse_args() -> argparse.Namespace:
     mode.add_argument(
         "--use-optuna",
         action="store_true",
-        help="Aplicar mejores params de estudios Optuna previos (si existen).",
+        help="HPO nested dentro del walk-forward: cada fold optimiza y evalúa "
+             "con su propio split. NUNCA reutiliza best_hyperparams guardados "
+             "de un estudio Optuna anterior (eso sería leakage) — requiere "
+             "--hpo-scope para decidir qué modelos entran en la búsqueda.",
     )
     p.add_argument(
         "--granularity",
@@ -394,7 +417,82 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Listar combos sin entrenar realmente.",
     )
-    return p.parse_args()
+    p.add_argument(
+        "--hpo-scope",
+        choices=["all", "no-networks", "trees"],
+        default=None,
+        help="Único sitio donde vive el reparto HPO/defaults — la misma "
+             "bandera decide qué entrena cada pasada, según el modo:\n"
+             "  Con --use-optuna: qué modelos de HPO_MODELS reciben HPO "
+             "nested en daily (OBLIGATORIO con --use-optuna, sin default "
+             "silencioso).\n"
+             "  Con --no-optuna: qué modelos omitir en daily porque ya los "
+             "cubrió una pasada --use-optuna previa del MISMO scope, en el "
+             "MISMO mes (opcional; sin especificar, no se omite nada). No "
+             "afecta weekly/monthly, donde nunca hay HPO.\n"
+             "'all' = HPO_MODELS completo (árboles+lineales+redes). "
+             "'no-networks' = árboles+lineales, sin lstm/gru (ver comentario "
+             "de HPO_SCOPES: redes tardan casi el doble en HPO que los "
+             "árboles — 503min vs 248min — y quedan fuera del HPO, "
+             "pero SIGUEN reentrenándose con defaults todos los meses). "
+             "'trees' = solo random_forest(_clf)/xgboost(_clf).",
+    )
+    args = p.parse_args()
+    if args.use_optuna and args.hpo_scope is None:
+        p.error("--use-optuna requiere --hpo-scope {all,no-networks,trees} — sin default silencioso.")
+    return args
+
+
+def build_combos(
+    granularities: List[str],
+    use_optuna: bool,
+    skip_lstm: bool = False,
+    optuna_only_trees: bool = False,
+    optuna_only_networks: bool = False,
+    hpo_scope: Optional[str] = None,
+) -> List[Tuple[str, str, int]]:
+    """
+    Construye la lista de combos (model_name, granularity, horizon) a
+    reentrenar, aplicando todos los filtros de CLI. Extraída de main() para
+    poder testear la partición HPO/default del reentreno mensual (24 + 56 =
+    80, sin solape) sin lanzar ningún entrenamiento real.
+    """
+    combos: List[Tuple[str, str, int]] = []
+    for gran in granularities:
+        for model_name in DAILY_MODELS:
+            if skip_lstm and model_name in SEQUENCE_MODELS:
+                continue
+            if use_optuna and optuna_only_trees and model_name not in TREE_MODELS:
+                continue
+            if use_optuna and optuna_only_networks and model_name not in SEQUENCE_MODELS:
+                continue
+            # Con --use-optuna: el scope decide QUÉ entra en la búsqueda HPO
+            # (baseline y stacking nunca entran — van siempre en el run
+            # default). Sin scope explícito (llamada directa a build_combos,
+            # no vía CLI — el CLI exige --hpo-scope con --use-optuna) cae a
+            # HPO_MODELS completo, el comportamiento histórico.
+            if use_optuna:
+                scope_models = HPO_SCOPES[hpo_scope] if hpo_scope else HPO_MODELS
+                if model_name not in scope_models:
+                    logger.debug("SKIP (fuera de hpo_scope=%s): %s", hpo_scope or "HPO_MODELS", model_name)
+                    continue
+            # Con --no-optuna --hpo-scope=X (pasada de completado del mismo
+            # mes tras una pasada --use-optuna --hpo-scope=X): en daily, los
+            # modelos de ese scope ya se cubrieron — no reentrenar el mismo
+            # combo dos veces. Modelos fuera del scope (p.ej. redes en
+            # scope=no-networks) NO se excluyen: siguen yendo con defaults.
+            elif hpo_scope and gran == "daily" and model_name in HPO_SCOPES[hpo_scope]:
+                logger.debug("SKIP (ya cubierto por la pasada hpo, scope=%s): %s", hpo_scope, model_name)
+                continue
+            for horizon in HORIZONS:
+                # (monthly, h=21) se excluye: n=283 filas mensuales históricas
+                # produce <2 folds viables en walk-forward (embargo mínimo 21p).
+                # Ref: AUDITORIA_CIERRE_RETRAINING.md §1 "Monthly h=21 — hueco por diseño".
+                if gran == "monthly" and horizon == 21:
+                    logger.debug("SKIP (monthly/h=21, insuficientes folds WF): %s", model_name)
+                    continue
+                combos.append((model_name, gran, horizon))
+    return combos
 
 
 def main() -> None:
@@ -412,32 +510,18 @@ def main() -> None:
     logger.info("  use_optuna  : %s", use_optuna)
     logger.info("  run_tag     : %s", run_tag)
     logger.info("  skip_lstm   : %s", args.skip_lstm)
+    logger.info("  hpo_scope   : %s", args.hpo_scope)
     logger.info("  dry_run     : %s", args.dry_run)
     logger.info("=" * 70)
 
-    # Construir lista de combos
-    combos: List[Tuple[str, str, int]] = []
-    for gran in granularities:
-        for model_name in DAILY_MODELS:
-            if args.skip_lstm and model_name in SEQUENCE_MODELS:
-                continue
-            if use_optuna and args.optuna_only_trees and model_name not in TREE_MODELS:
-                continue
-            if use_optuna and args.optuna_only_networks and model_name not in SEQUENCE_MODELS:
-                continue
-            # Con --use-optuna, saltar modelos que no están en HPO_MODELS
-            # (baseline, stacking) — van siempre en el run default.
-            if use_optuna and model_name not in HPO_MODELS:
-                logger.debug("SKIP (no HPO_MODELS con --use-optuna): %s", model_name)
-                continue
-            for horizon in HORIZONS:
-                # (monthly, h=21) se excluye: n=283 filas mensuales históricas
-                # produce <2 folds viables en walk-forward (embargo mínimo 21p).
-                # Ref: AUDITORIA_CIERRE_RETRAINING.md §1 "Monthly h=21 — hueco por diseño".
-                if gran == "monthly" and horizon == 21:
-                    logger.debug("SKIP (monthly/h=21, insuficientes folds WF): %s", model_name)
-                    continue
-                combos.append((model_name, gran, horizon))
+    combos = build_combos(
+        granularities,
+        use_optuna,
+        skip_lstm=args.skip_lstm,
+        optuna_only_trees=args.optuna_only_trees,
+        optuna_only_networks=args.optuna_only_networks,
+        hpo_scope=args.hpo_scope,
+    )
 
     total = len(combos)
     logger.info("Total de combos a reentrenar: %d", total)

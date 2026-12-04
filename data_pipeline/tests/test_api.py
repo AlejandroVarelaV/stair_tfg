@@ -20,6 +20,7 @@ import os
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from unittest.mock import MagicMock, patch
 
@@ -165,50 +166,79 @@ def test_list_models_is_fast():
 # =========================================================================== #
 # POST /api/v1/models/retrain                                                   #
 # =========================================================================== #
+#
+# /retrain ya no ejecuta in-process: encola en la tabla `jobs` vía
+# api.jobs.queue.enqueue. Se mockea enqueue/get_job en vez de dejar que
+# toquen Postgres real — de lo contrario cada test insertaría una fila
+# 'queued' real para owner_user_id=1 y la suite agotaría
+# MAX_ACTIVE_JOBS_PER_USER (5) a partir del sexto POST sin mockear.
 
 
-def test_retrain_returns_job_id():
-    """POST /retrain devuelve job_id (criterio de aceptación del prompt)."""
-    r = client.post(
-        "/api/v1/models/retrain",
-        json={"model_name": "ridge", "ticker": "SPY", "granularity": "daily", "horizon": 1},
-    )
+def _fake_job_row(
+    job_id: int = 1,
+    owner_user_id: int = 1,
+    status: str = "queued",
+    params: dict | None = None,
+    result: dict | None = None,
+    error_message: str | None = None,
+    started_at=None,
+    finished_at=None,
+) -> dict:
+    """Fila simulada de la tabla `jobs` para GET /retrain/{job_id}."""
+    return {
+        "id":             job_id,
+        "owner_user_id":  owner_user_id,
+        "kind":           "retrain",
+        "status":         status,
+        "params":         params or {"model_name": "ridge", "hyperparams": {}},
+        "result":         result,
+        "error_message":  error_message,
+        "worker_id":      None,
+        "heartbeat_at":   None,
+        "created_at":     datetime.now(tz=timezone.utc),
+        "started_at":     started_at,
+        "finished_at":    finished_at,
+    }
+
+
+def test_retrain_returns_job_id(auth_override):
+    """POST /retrain encola y devuelve el id de la fila jobs (criterio de aceptación)."""
+    with patch("api.routers.models.enqueue", return_value=42) as mock_enqueue:
+        r = client.post(
+            "/api/v1/models/retrain",
+            json={"model_name": "ridge", "ticker": "SPY", "granularity": "daily", "horizon": 1},
+        )
     assert r.status_code == 202
-    body = r.json()
-    assert "job_id" in body
-    assert len(body["job_id"]) == 36  # UUID formato estándar
+    assert r.json()["job_id"] == "42"
+    mock_enqueue.assert_called_once()
 
 
-def test_retrain_response_is_immediate():
-    """POST /retrain devuelve 202 inmediatamente sin ejecutar el training.
-
-    TestClient ejecuta BackgroundTasks síncronamente, por lo que el test
-    mockea run_retrain_job para que no llame al pipeline de entrenamiento real.
-    El criterio que se verifica es el contrato HTTP (202 + job_id), no el timing.
-    """
-    with patch("api.routers.models.run_retrain_job") as mock_job:
-        mock_job.return_value = None
-        response = client.post(
+def test_retrain_enqueues_with_correct_owner(auth_override):
+    """enqueue() recibe owner_user_id=current_user['id'] y kind='retrain'."""
+    with patch("api.routers.models.enqueue", return_value=7) as mock_enqueue:
+        r = client.post(
             "/api/v1/models/retrain",
             json={"model_name": "xgboost", "ticker": "SPY"},
         )
-    assert response.status_code == 202
-    data = response.json()
-    assert "job_id" in data
-    assert "status" in data
-    assert data["status"] == "queued"
+    assert r.status_code == 202
+    kwargs = mock_enqueue.call_args.kwargs
+    assert kwargs["user_id"] == auth_override["id"]
+    assert kwargs["kind"] == "retrain"
+    assert kwargs["params"]["model_name"] == "xgboost"
+    assert kwargs["params"]["hyperparams"] == {}
 
 
-def test_retrain_initial_status_is_queued():
+def test_retrain_initial_status_is_queued(auth_override):
     """El status inicial del job es 'queued'."""
-    r = client.post(
-        "/api/v1/models/retrain",
-        json={"model_name": "lasso", "ticker": "SPY"},
-    )
+    with patch("api.routers.models.enqueue", return_value=1):
+        r = client.post(
+            "/api/v1/models/retrain",
+            json={"model_name": "lasso", "ticker": "SPY"},
+        )
     assert r.json()["status"] == "queued"
 
 
-def test_retrain_invalid_model_name_returns_422():
+def test_retrain_invalid_model_name_returns_422(auth_override):
     r = client.post(
         "/api/v1/models/retrain",
         json={"model_name": "modelo_que_no_existe"},
@@ -216,7 +246,7 @@ def test_retrain_invalid_model_name_returns_422():
     assert r.status_code == 422
 
 
-def test_retrain_invalid_granularity_returns_422():
+def test_retrain_invalid_granularity_returns_422(auth_override):
     r = client.post(
         "/api/v1/models/retrain",
         json={"model_name": "ridge", "granularity": "quarterly"},
@@ -224,7 +254,7 @@ def test_retrain_invalid_granularity_returns_422():
     assert r.status_code == 422
 
 
-def test_retrain_horizon_above_252_returns_422():
+def test_retrain_horizon_above_252_returns_422(auth_override):
     r = client.post(
         "/api/v1/models/retrain",
         json={"model_name": "ridge", "horizon": 300},
@@ -232,7 +262,7 @@ def test_retrain_horizon_above_252_returns_422():
     assert r.status_code == 422
 
 
-def test_retrain_invalid_task_type_returns_422():
+def test_retrain_invalid_task_type_returns_422(auth_override):
     r = client.post(
         "/api/v1/models/retrain",
         json={"model_name": "xgboost", "task_type": "clustering"},
@@ -240,27 +270,76 @@ def test_retrain_invalid_task_type_returns_422():
     assert r.status_code == 422
 
 
-def test_retrain_all_valid_model_names_accepted():
-    """Todos los modelos del registry son nombres válidos en /retrain."""
-    valid_names = ["baseline_mean", "ridge", "lasso", "random_forest", "xgboost", "lstm"]
-    for name in valid_names:
-        r = client.post(
-            "/api/v1/models/retrain",
-            json={"model_name": name, "ticker": "SPY"},
-        )
-        assert r.status_code == 202, f"{name} devolvió {r.status_code}: {r.text}"
-
-
-def test_retrain_with_custom_params_accepted():
-    """params opcionales se aceptan sin error de validación."""
+def test_retrain_non_spy_ticker_returns_422(auth_override):
+    """El worker entrena 'SPY' siempre (hardcodeado) — pedir otro ticker se
+    rechaza en vez de encolarse y entrenar algo distinto en silencio."""
     r = client.post(
         "/api/v1/models/retrain",
-        json={
-            "model_name": "xgboost",
-            "params": {"n_estimators": 200, "max_depth": 4},
-        },
+        json={"model_name": "ridge", "ticker": "AAPL"},
     )
+    assert r.status_code == 422
+
+
+def test_retrain_use_hpo_returns_422(auth_override):
+    """use_hpo no tiene equivalente en handle_retrain — se rechaza, no se ignora."""
+    r = client.post(
+        "/api/v1/models/retrain",
+        json={"model_name": "xgboost", "use_hpo": True},
+    )
+    assert r.status_code == 422
+
+
+def test_retrain_all_valid_model_names_accepted(auth_override):
+    """Todos los modelos del registry son nombres válidos en /retrain — el
+    endpoint no filtra por familia (decisión: el límite lo aplica el worker
+    al ejecutar, no el endpoint al encolar)."""
+    valid_names = ["baseline_mean", "ridge", "lasso", "random_forest", "xgboost", "lstm"]
+    with patch("api.routers.models.enqueue", side_effect=list(range(1, len(valid_names) + 1))):
+        for name in valid_names:
+            r = client.post(
+                "/api/v1/models/retrain",
+                json={"model_name": name, "ticker": "SPY"},
+            )
+            assert r.status_code == 202, f"{name} devolvió {r.status_code}: {r.text}"
+
+
+def test_retrain_with_custom_params_accepted(auth_override):
+    """params opcionales se aceptan y viajan como 'hyperparams' en el payload encolado."""
+    with patch("api.routers.models.enqueue", return_value=1) as mock_enqueue:
+        r = client.post(
+            "/api/v1/models/retrain",
+            json={
+                "model_name": "xgboost",
+                "params": {"n_estimators": 200, "max_depth": 4},
+            },
+        )
     assert r.status_code == 202
+    kwargs = mock_enqueue.call_args.kwargs
+    assert kwargs["params"]["hyperparams"] == {"n_estimators": 200, "max_depth": 4}
+
+
+def test_retrain_with_optimize_job_id_builds_case_b_payload(auth_override):
+    """optimize_job_id presente construye el payload de caso B (hereda de un optimize)."""
+    with patch("api.routers.models.enqueue", return_value=1) as mock_enqueue:
+        r = client.post(
+            "/api/v1/models/retrain",
+            json={"model_name": "xgboost", "optimize_job_id": 99},
+        )
+    assert r.status_code == 202
+    kwargs = mock_enqueue.call_args.kwargs
+    assert kwargs["params"]["optimize_job_id"] == 99
+    assert "hyperparams" not in kwargs["params"]
+
+
+def test_retrain_queue_limit_returns_429(auth_override):
+    """Si enqueue() rechaza por límite de jobs activos, el endpoint da 429, no 500."""
+    from api.jobs.queue import QueueLimitError
+    with patch("api.routers.models.enqueue", side_effect=QueueLimitError("límite alcanzado")):
+        r = client.post(
+            "/api/v1/models/retrain",
+            json={"model_name": "ridge"},
+        )
+    assert r.status_code == 429
 
 
 # =========================================================================== #
@@ -268,44 +347,196 @@ def test_retrain_with_custom_params_accepted():
 # =========================================================================== #
 
 
-def test_retrain_status_known_job_returns_200():
-    r_post = client.post("/api/v1/models/retrain", json={"model_name": "ridge"})
-    job_id = r_post.json()["job_id"]
-
-    r = client.get(f"/api/v1/models/retrain/{job_id}")
+def test_retrain_status_known_job_returns_200(auth_override):
+    with patch("api.routers.models.get_queue_job", return_value=_fake_job_row(job_id=1)):
+        r = client.get("/api/v1/models/retrain/1")
     assert r.status_code == 200
 
 
-def test_retrain_status_has_required_fields():
-    r_post = client.post("/api/v1/models/retrain", json={"model_name": "ridge"})
-    job_id = r_post.json()["job_id"]
-
-    r = client.get(f"/api/v1/models/retrain/{job_id}")
+def test_retrain_status_has_required_fields(auth_override):
+    row = _fake_job_row(job_id=1, params={"model_name": "ridge"})
+    with patch("api.routers.models.get_queue_job", return_value=row):
+        r = client.get("/api/v1/models/retrain/1")
     body = r.json()
-    assert body["job_id"] == job_id
-    assert "status" in body
-    assert body["status"] in ("queued", "running", "done", "error")
-    assert "model_name" in body
+    assert body["job_id"] == "1"
+    assert body["status"] in ("queued", "running", "done", "failed", "cancelled")
+    assert body["model_name"] == "ridge"
 
 
-def test_retrain_status_unknown_job_returns_404():
+def test_retrain_status_unknown_job_returns_404(auth_override):
+    with patch("api.routers.models.get_queue_job", return_value=None):
+        r = client.get("/api/v1/models/retrain/999999")
+    assert r.status_code == 404
+
+
+def test_retrain_status_non_numeric_job_id_returns_404(auth_override):
+    """job_id no numérico (p.ej. el UUID del contrato viejo) → 404, no 500."""
     r = client.get("/api/v1/models/retrain/00000000-0000-0000-0000-000000000000")
     assert r.status_code == 404
 
 
-def test_retrain_status_different_jobs_independent():
-    """Dos jobs tienen job_ids distintos y estados independientes."""
-    r1 = client.post("/api/v1/models/retrain", json={"model_name": "ridge"})
-    r2 = client.post("/api/v1/models/retrain", json={"model_name": "lasso"})
-    id1 = r1.json()["job_id"]
-    id2 = r2.json()["job_id"]
+def test_retrain_status_other_users_job_returns_404(auth_override):
+    """Job existente pero de OTRO usuario → 404, no 403 (no revela que existe)."""
+    row = _fake_job_row(job_id=5, owner_user_id=999)
+    with patch("api.routers.models.get_queue_job", return_value=row):
+        r = client.get("/api/v1/models/retrain/5")
+    assert r.status_code == 404
 
-    assert id1 != id2
 
-    s1 = client.get(f"/api/v1/models/retrain/{id1}").json()
-    s2 = client.get(f"/api/v1/models/retrain/{id2}").json()
+def test_retrain_status_passes_through_failed(auth_override):
+    """status='failed' en jobs viaja tal cual (sin colapsar a 'error'), y
+    error_message viaja en el campo 'error'."""
+    row = _fake_job_row(job_id=2, status="failed", error_message="ValueError: boom")
+    with patch("api.routers.models.get_queue_job", return_value=row):
+        r = client.get("/api/v1/models/retrain/2")
+    body = r.json()
+    assert body["status"] == "failed"
+    assert body["error"] == "ValueError: boom"
+
+
+def test_retrain_status_passes_through_cancelled(auth_override):
+    """status='cancelled' en jobs viaja tal cual (sin colapsar a 'error') —
+    el cliente distingue cancelado de fallo real por este campo, no por el
+    texto de 'error'."""
+    row = _fake_job_row(job_id=6, status="cancelled")
+    with patch("api.routers.models.get_queue_job", return_value=row):
+        r = client.get("/api/v1/models/retrain/6")
+    body = r.json()
+    assert body["status"] == "cancelled"
+
+
+def test_retrain_status_maps_done_with_result(auth_override):
+    """status='done' pasa el result de handle_retrain tal cual (mismas claves,
+    no las directional_acc/oos_metrics del contrato in-process viejo)."""
+    result = {"model_run_id": 123, "model_path": "models/users/1/xgboost.pkl"}
+    row = _fake_job_row(job_id=3, status="done", result=result)
+    with patch("api.routers.models.get_queue_job", return_value=row):
+        r = client.get("/api/v1/models/retrain/3")
+    body = r.json()
+    assert body["status"] == "done"
+    assert body["result"] == result
+
+
+def test_retrain_status_different_jobs_independent(auth_override):
+    """Dos jobs tienen job_ids distintos y estados independientes (mismo dueño)."""
+    row1 = _fake_job_row(job_id=10, params={"model_name": "ridge"})
+    row2 = _fake_job_row(job_id=11, params={"model_name": "lasso"})
+    rows_by_id = {10: row1, 11: row2}
+
+    with patch("api.routers.models.get_queue_job", side_effect=rows_by_id.get):
+        s1 = client.get("/api/v1/models/retrain/10").json()
+        s2 = client.get("/api/v1/models/retrain/11").json()
     assert s1["model_name"] == "ridge"
     assert s2["model_name"] == "lasso"
+
+
+# =========================================================================== #
+# POST /api/v1/models/retrain/{job_id}/cancel                                  #
+# =========================================================================== #
+#
+# migración 039 añade jobs.cancel_requested; el worker lo comprueba entre
+# folds para abortar un 'running'. Estos tests mockean get_queue_job (lectura)
+# y mark_cancelled/request_cancel (escritura) — no tocan Postgres real, igual
+# que el bloque de arriba.
+
+
+def test_retrain_cancel_running_job_returns_202_and_requests_cancel(auth_override):
+    """Job propio 'running' → 202, y se llama a request_cancel(job_id, owner_user_id)
+    (solo marca el flag; NO se pasa a 'cancelled' aquí — eso lo hace el worker)."""
+    row = _fake_job_row(job_id=1, status="running")
+    with patch("api.routers.models.get_queue_job", return_value=row), \
+         patch("api.routers.models.request_cancel") as mock_request_cancel, \
+         patch("api.routers.models.mark_cancelled") as mock_mark_cancelled:
+        r = client.post("/api/v1/models/retrain/1/cancel")
+
+    assert r.status_code == 202
+    body = r.json()
+    assert body["job_id"] == "1"
+    assert body["status"] == "running"
+    mock_request_cancel.assert_called_once_with(1, auth_override["id"])
+    mock_mark_cancelled.assert_not_called()
+
+
+def test_retrain_cancel_queued_job_marks_cancelled_directly(auth_override):
+    """Job propio 'queued' → 202, y se cancela YA (mark_cancelled), no solo se
+    marca el flag: un 'queued' nunca pasa por el checkpoint del worker que
+    mira cancel_requested, así que solo marcar el flag no tendría efecto."""
+    row = _fake_job_row(job_id=2, status="queued")
+    with patch("api.routers.models.get_queue_job", return_value=row), \
+         patch("api.routers.models.request_cancel") as mock_request_cancel, \
+         patch("api.routers.models.mark_cancelled") as mock_mark_cancelled:
+        r = client.post("/api/v1/models/retrain/2/cancel")
+
+    assert r.status_code == 202
+    body = r.json()
+    assert body["job_id"] == "2"
+    assert body["status"] == "cancelled"
+    mock_mark_cancelled.assert_called_once_with(2)
+    mock_request_cancel.assert_not_called()
+
+
+def test_retrain_cancel_other_users_job_returns_404(auth_override):
+    """Job existente pero de OTRO usuario → 404, no 403 (no revela que existe),
+    mismo criterio que GET /retrain/{job_id}."""
+    row = _fake_job_row(job_id=3, owner_user_id=999, status="running")
+    with patch("api.routers.models.get_queue_job", return_value=row):
+        r = client.post("/api/v1/models/retrain/3/cancel")
+    assert r.status_code == 404
+
+
+def test_retrain_cancel_unknown_job_returns_404(auth_override):
+    with patch("api.routers.models.get_queue_job", return_value=None):
+        r = client.post("/api/v1/models/retrain/999999/cancel")
+    assert r.status_code == 404
+
+
+def test_retrain_cancel_non_numeric_job_id_returns_404(auth_override):
+    r = client.post("/api/v1/models/retrain/00000000-0000-0000-0000-000000000000/cancel")
+    assert r.status_code == 404
+
+
+def test_retrain_cancel_done_job_returns_409(auth_override):
+    """Job ya 'done' → 409, no 202: cancelar algo que ya terminó no tiene
+    efecto, y responder 202 mentiría sobre haber cancelado algo."""
+    row = _fake_job_row(job_id=4, status="done", result={"model_run_id": 1})
+    with patch("api.routers.models.get_queue_job", return_value=row):
+        r = client.post("/api/v1/models/retrain/4/cancel")
+    assert r.status_code == 409
+
+
+@pytest.mark.parametrize("terminal_status", ["failed", "cancelled"])
+def test_retrain_cancel_other_terminal_statuses_return_409(auth_override, terminal_status):
+    row = _fake_job_row(job_id=5, status=terminal_status)
+    with patch("api.routers.models.get_queue_job", return_value=row):
+        r = client.post("/api/v1/models/retrain/5/cancel")
+    assert r.status_code == 409
+
+
+def test_retrain_cancel_without_token_returns_401():
+    """POST /retrain/{job_id}/cancel sin Authorization → 401, no 404."""
+    r = client.post("/api/v1/models/retrain/1/cancel")
+    assert r.status_code == 401
+
+
+# =========================================================================== #
+# Regresión de seguridad — sin token, 401                                      #
+# =========================================================================== #
+
+
+def test_retrain_without_token_returns_401():
+    """POST /retrain sin Authorization → 401. Detecta si se quita el Depends
+    de get_current_user por accidente en el futuro."""
+    r = client.post(
+        "/api/v1/models/retrain",
+        json={"model_name": "ridge", "ticker": "SPY", "granularity": "daily", "horizon": 1},
+    )
+    assert r.status_code == 401
+
+
+def test_retrain_status_without_token_returns_401():
+    """GET /retrain/{job_id} sin Authorization → 401, no 404."""
+    r = client.get("/api/v1/models/retrain/1")
+    assert r.status_code == 401
 
 
 # =========================================================================== #
@@ -439,16 +670,26 @@ def test_predictions_latest_with_model(mock_model_metadata):
 # =========================================================================== #
 
 
-def test_backtest_run_start_after_end_returns_422():
-    r = client.post(
-        "/api/v1/backtest/run",
-        json={
-            "ticker":      "SPY",
-            "model_name":  "xgboost",
-            "start_date":  "2024-06-01",
-            "end_date":    "2024-01-01",
-        },
-    )
+@contextmanager
+def _fake_backtest_slot():
+    """Simula try_acquire_slot() concediendo siempre el hueco de concurrencia
+    -- estos tests prueban el motor de backtest, no la cuota/concurrencia
+    añadidas al endpoint (ver data_pipeline/tests/test_backtest_quota_and_guards.py)."""
+    yield object()
+
+
+def test_backtest_run_start_after_end_returns_422(auth_override):
+    with patch("api.routers.backtest.try_acquire_slot", side_effect=_fake_backtest_slot), \
+         patch("api.routers.backtest._reserve_quota", return_value=True):
+        r = client.post(
+            "/api/v1/backtest/run",
+            json={
+                "ticker":      "SPY",
+                "model_name":  "xgboost",
+                "start_date":  "2024-06-01",
+                "end_date":    "2024-01-01",
+            },
+        )
     assert r.status_code == 422
 
 
@@ -463,8 +704,10 @@ def _fake_prices(ticker, start, end):
     return prices
 
 
-def test_backtest_run_no_model_returns_404():
-    with patch("api.routers.backtest._load_prices", _fake_prices):
+def test_backtest_run_no_model_returns_404(auth_override):
+    with patch("api.routers.backtest._load_prices", _fake_prices), \
+         patch("api.routers.backtest.try_acquire_slot", side_effect=_fake_backtest_slot), \
+         patch("api.routers.backtest._reserve_quota", return_value=True):
         r = client.post(
             "/api/v1/backtest/run",
             json={
@@ -478,12 +721,14 @@ def test_backtest_run_no_model_returns_404():
     assert r.status_code == 404
 
 
-def test_backtest_run_returns_metrics_and_equity_curve(mock_model_metadata):
+def test_backtest_run_returns_metrics_and_equity_curve(mock_model_metadata, auth_override):
     """Con modelo y datos disponibles, /backtest/run devuelve Sharpe, MDD y equity curve."""
     model, meta, X, y = mock_model_metadata
     dates = pd.DatetimeIndex(X.index)
 
-    with patch("api.routers.backtest._load_prices", _fake_prices):
+    with patch("api.routers.backtest._load_prices", _fake_prices), \
+         patch("api.routers.backtest.try_acquire_slot", side_effect=_fake_backtest_slot), \
+         patch("api.routers.backtest._reserve_quota", return_value=True):
         with patch("data_pipeline.ml.serialization.get_best_model", lambda **kw: (model, meta)):
             with patch("data_pipeline.ml.ml_contract.load_feature_matrix", lambda **kw: (X, y, dates)):
                 r = client.post(
@@ -508,12 +753,14 @@ def test_backtest_run_returns_metrics_and_equity_curve(mock_model_metadata):
     assert len(body["equity_curve"]) == body["n_points"]
 
 
-def test_backtest_equity_curve_has_required_fields(mock_model_metadata):
+def test_backtest_equity_curve_has_required_fields(mock_model_metadata, auth_override):
     """Cada punto de la equity_curve tiene date, portfolio_value y benchmark_value."""
     model, meta, X, y = mock_model_metadata
     dates = pd.DatetimeIndex(X.index)
 
-    with patch("api.routers.backtest._load_prices", _fake_prices):
+    with patch("api.routers.backtest._load_prices", _fake_prices), \
+         patch("api.routers.backtest.try_acquire_slot", side_effect=_fake_backtest_slot), \
+         patch("api.routers.backtest._reserve_quota", return_value=True):
         with patch("data_pipeline.ml.serialization.get_best_model", lambda **kw: (model, meta)):
             with patch("data_pipeline.ml.ml_contract.load_feature_matrix", lambda **kw: (X, y, dates)):
                 r = client.post(

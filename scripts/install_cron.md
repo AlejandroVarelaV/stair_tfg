@@ -27,10 +27,10 @@ Sustituye `/ruta/absoluta/al/repo` por la ruta real de tu instalación:
 30 22 * * 1-5 /ruta/absoluta/al/repo/scripts/run_daily_pipeline.sh
 ```
 
-En WSL la ruta suele ser `/home/stair/TFG/version_final`:
+En WSL la ruta suele ser `$HOME/TFG/version_final`:
 
 ```
-30 22 * * 1-5 /home/stair/TFG/version_final/scripts/run_daily_pipeline.sh
+30 22 * * 1-5 /path/to/version_final/scripts/run_daily_pipeline.sh
 ```
 
 ### Paso 3 — Verificar que el cron está activo

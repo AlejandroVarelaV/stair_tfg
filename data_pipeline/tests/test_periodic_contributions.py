@@ -26,6 +26,7 @@ from data_pipeline.backtest.strategies import (
     BuyAndHoldStrategy,
     MeanReversionStrategy,
     ModelSignalStrategy,
+    Signal,
 )
 from data_pipeline.backtest.tax import TaxRegime
 from api.schemas import (
@@ -343,6 +344,16 @@ class TestContributionWithStrategies:
         ModelSignal con aportación → el cash disponible aumenta pero
         la compra depende de la señal.  Verificamos que contribution_events
         existen y el total_contributed supera el capital inicial.
+
+        B10: desde el fix de reinversión, "depende de la señal" sigue
+        siendo cierto en el sentido de que solo se reinvierte si la
+        posición YA está en LARGO (ver test_model_signal_long_streak_
+        reinvests_contributions_cash_residual_near_zero, más abajo, para
+        el caso LONG con sizing_method=FULL que deja el cash residual
+        ~0€). Aquí no se fija sizing_method (FULL por defecto) ni se
+        garantiza una racha LONG continua, así que esta prueba solo
+        verifica lo genérico: aportaciones registradas y total_contributed
+        creciente, sin asumir nada sobre dónde queda el cash.
         """
         prices = _uptrend_prices(252)
         rng = np.random.default_rng(0)
@@ -364,6 +375,71 @@ class TestContributionWithStrategies:
         )
         # Los eventos deben existir
         assert len(result.contribution_events) > 0
+
+    def test_model_signal_long_streak_reinvests_contributions_cash_residual_near_zero(self):
+        """
+        B10: ModelSignal con una racha LARGA continua (predicción positiva
+        constante desde el día 1, sizing_method=FULL) y aportaciones
+        mensuales -- cada aportación debe reinvertirse aplicando el
+        sizing_fraction vigente (FULL = 1.0) en vez de acumularse en cash
+        mientras la posición sigue abierta.
+
+        Antes de B10, cada aportación quedaba íntegra en self._cash (la
+        posición ya estaba en LARGO y ModelSignalStrategy no vuelve a
+        cambiar de señal, así que step() nunca reinvertía ese cash extra):
+        el cash residual crecía sin límite con cada aportación. Con el fix,
+        el cash residual en cada día LONG posterior a la primera apertura
+        debe quedarse cerca de 0€ (solo lo perdido en el spread de la
+        propia compra de la aportación).
+        """
+        n = 300
+        dates = pd.bdate_range("2020-01-02", periods=n)
+        rng = np.random.default_rng(5)
+        noise = rng.normal(0.0, 0.0008, n)
+        trend = 100.0 * (1.0006 ** np.arange(n))
+        prices = pd.Series(trend * (1 + noise), index=dates, name="TEST")
+        predicted_returns = pd.Series(np.full(n, 0.01), index=dates)
+
+        strategy = ModelSignalStrategy(
+            task_type="regression", buy_threshold=0.001, sell_threshold=-0.001,
+        )
+        sched = _schedule(300.0, "monthly")
+
+        result = run_backtest(
+            prices, strategy,
+            initial_capital=10_000.0,
+            predicted_returns=predicted_returns,
+            contribution_schedule=sched,
+        )
+
+        assert result.n_contributions > 5, (
+            "El escenario debe generar varias aportaciones mensuales"
+        )
+        long_steps = [s for s in result.steps if s.position == Signal.LONG]
+        assert len(long_steps) > n // 2, (
+            "La racha LARGA debe cubrir la mayor parte del período"
+        )
+
+        # Cash residual: en ningún día LONG (tras la primera apertura) el
+        # cash disponible debe superar una fracción mínima de la equity --
+        # antes del fix crecía sin límite con cada aportación.
+        max_cash_ratio = max(s.cash / s.equity for s in long_steps if s.equity > 0)
+        assert max_cash_ratio < 0.005, (
+            f"Cash residual demasiado alto durante la racha LARGA "
+            f"(máx cash/equity={max_cash_ratio*100:.2f}%, esperado <0.5%): "
+            f"las aportaciones no se están reinvirtiendo (bug B10)"
+        )
+
+        # Las compras forzadas por aportación deben quedar registradas para
+        # la regla anti-lavado (purchase_log), igual que la apertura inicial.
+        buy_events = [
+            e for e in result.contribution_events
+            if e.get("type") == "contribution" and e.get("shares", 0) > 0
+        ]
+        assert len(buy_events) >= result.n_contributions - 1, (
+            "Casi todas las aportaciones durante la racha LARGA deben haber "
+            "comprado acciones (quedar en purchase_log para wash-sale)"
+        )
 
     def test_five_tranches_max_respected_by_pydantic(self):
         """
@@ -487,3 +563,94 @@ class TestRegressionExistingBacktest:
                               initial_capital=10_000.0,
                               contribution_schedule=None)
         assert len(result.contribution_events) == 0
+
+
+# =========================================================================== #
+# 5. B3 — aportaciones contra el calendario de cotización REAL                  #
+# =========================================================================== #
+
+class TestContributionsAgainstRealTradingCalendar:
+    """
+    B3: _is_contribution_date debe comparar contra el primer día de
+    cotización real de cada mes (leído de prices.index), no contra un
+    calendario civil lunes-viernes calculado en la propia función. Usa
+    USFederalHolidayCalendar de pandas para construir series de precios con
+    festivos bursátiles reales (Labor Day, Acción de Gracias, ...).
+    """
+
+    @staticmethod
+    def _real_calendar_prices(start: str, end: str, base: float = 300.0) -> pd.Series:
+        from pandas.tseries.holiday import USFederalHolidayCalendar
+        from pandas.tseries.offsets import CustomBusinessDay
+
+        cbd = CustomBusinessDay(calendar=USFederalHolidayCalendar())
+        dates = pd.date_range(start, end, freq=cbd)
+        prices = base + np.arange(len(dates)) * 0.1
+        return pd.Series(prices.astype(float), index=dates, name="SPY")
+
+    def test_contribution_falls_on_next_trading_day_when_first_of_month_is_holiday(self):
+        """
+        Labor Day 2024 = lunes 2 de septiembre. El primer día de cotización
+        real de septiembre 2024 es el 3. Con el calendario civil viejo
+        (weekday-only), la aportación de septiembre se calculaba para el
+        día 2 -- que no existe en la serie -- y desaparecía en silencio
+        (nunca se disparaba ese mes). Con el fix debe caer en el 3.
+        """
+        prices = self._real_calendar_prices("2024-08-01", "2024-09-30")
+        sched = PeriodicContributionSchedule(tranches=[
+            ContributionTranche(amount=200.0, frequency="monthly"),
+        ])
+
+        result = run_backtest(
+            prices, BuyAndHoldStrategy(),
+            initial_capital=10_000.0,
+            contribution_schedule=sched,
+        )
+
+        sept_events = [
+            e for e in result.contribution_events
+            if e.get("type") == "contribution" and e["date"].startswith("2024-09")
+        ]
+        assert len(sept_events) == 1, (
+            f"Esperaba exactamente 1 aportación en septiembre 2024, obtuvo "
+            f"{len(sept_events)}: {sept_events}"
+        )
+        assert sept_events[0]["date"] == "2024-09-03", (
+            "La aportación de septiembre debía caer en el primer día de "
+            f"cotización real (2024-09-03, tras el festivo de Labor Day), "
+            f"obtuvo {sept_events[0]['date']}"
+        )
+
+    def test_monthly_contributions_2000_to_2026_matches_number_of_calendar_months(self):
+        """
+        Rango largo (26 años, festivos reales incluidos): con aportación
+        mensual debe haber exactamente una aportación por cada (año, mes)
+        presente en la serie de precios, MENOS 1 -- ni una de menos (mes
+        con festivo el día 1 hábil teórico) ni una de más.
+
+        B3b: el primer día del backtest (2000-01-03) nunca aporta -- ese
+        primer flujo de caja ya es initial_capital, no una aportación
+        periódica adicional (ver check_invariants.py invariante 1, mismo
+        ajuste: meses_distintos - 1).
+        """
+        prices = self._real_calendar_prices("2000-01-03", "2025-12-31", base=100.0)
+        sched = PeriodicContributionSchedule(tranches=[
+            ContributionTranche(amount=100.0, frequency="monthly"),
+        ])
+
+        result = run_backtest(
+            prices, BuyAndHoldStrategy(),
+            initial_capital=10_000.0,
+            contribution_schedule=sched,
+        )
+
+        contrib_events = [
+            e for e in result.contribution_events if e.get("type") == "contribution"
+        ]
+        expected_months = len({(d.year, d.month) for d in prices.index})
+        expected_contributions = expected_months - 1
+        assert len(contrib_events) == expected_contributions, (
+            f"Esperaba {expected_contributions} aportaciones (una por mes natural "
+            f"cubierto por la serie 2000-2025, menos el primer día que nunca "
+            f"aporta -- B3b), obtuvo {len(contrib_events)}"
+        )

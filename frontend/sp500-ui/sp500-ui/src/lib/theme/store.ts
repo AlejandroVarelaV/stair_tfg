@@ -23,7 +23,8 @@ interface AppState {
 export const useAppStore = create<AppState>()(
   persist(
     (set) => ({
-      theme: "dark",
+      // Valor fijo, no prefers-color-scheme: mismo defecto que ThemeSyncScript.
+      theme: "light",
       lupaOn: false,
       savedModels: [],
 

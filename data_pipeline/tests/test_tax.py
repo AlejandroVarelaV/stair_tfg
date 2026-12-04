@@ -148,27 +148,166 @@ def test_orden_impuestos_misma_ganancia():
 # ── Aportaciones periódicas ──────────────────────────────────────────────────
 
 def test_contribution_monthly_first_business_day():
-    """El primer día hábil de cada mes activa la aportación."""
+    """El primer día de cotización real de cada mes activa la aportación.
+
+    B3: la comparación ya no usa un calendario civil calculado en la propia
+    función, sino un mapeo (año, mes) -> primer día real de `prices.index`
+    (ver _first_trading_day_by_month). Aquí se simula ese mapeo a mano:
+    el mercado abre el 2 de enero de 2024 (1 de enero es festivo).
+    """
     from data_pipeline.backtest.backtest_engine import _is_contribution_date
 
-    # 1 enero 2024 es lunes pero festivo → primer día hábil = 2 enero
+    trading_days = {(2024, 1): date(2024, 1, 2)}
+
+    # 2 enero es el primer día de cotización real de enero 2024
     assert _is_contribution_date(date(2024, 1, 2), "monthly",
-                                 date(2024, 1, 1)) is True
-    # 3 enero no es el primer día hábil del mes
+                                 date(2024, 1, 1), trading_days) is True
+    # 3 enero no es el primer día de cotización del mes
     assert _is_contribution_date(date(2024, 1, 3), "monthly",
-                                 date(2024, 1, 1)) is False
+                                 date(2024, 1, 1), trading_days) is False
 
 
 def test_contribution_quarterly():
     """Aportación trimestral: enero, abril, julio y octubre."""
     from data_pipeline.backtest.backtest_engine import _is_contribution_date
 
-    # Primer día hábil de abril 2024 (lunes 1 abril — no es festivo)
+    trading_days = {(2024, 1): date(2024, 1, 2), (2024, 4): date(2024, 4, 1),
+                    (2024, 2): date(2024, 2, 1)}
+
+    # Primer día de cotización de abril 2024 (lunes 1 abril — no es festivo)
     assert _is_contribution_date(date(2024, 4, 1), "quarterly",
-                                 date(2024, 1, 1)) is True
+                                 date(2024, 1, 1), trading_days) is True
     # Febrero no es mes trimestral
     assert _is_contribution_date(date(2024, 2, 1), "quarterly",
-                                 date(2024, 1, 1)) is False
+                                 date(2024, 1, 1), trading_days) is False
+
+
+# =========================================================================== #
+# B5b — check_wash_sale, modo completo (excluded_lot_ids + purchase_log)      #
+# =========================================================================== #
+
+class TestWashSaleFullHistoryMode:
+    """
+    Item 4b (tanda backend 2): check_wash_sale(excluded_lot_ids=...) debe
+    excluir el lote que se vende de contar como su propia "recompra", y
+    debe mirar tanto hacia atrás como hacia adelante en purchase_log
+    (dentro de ±WASH_SALE_DAYS), incluyendo compras forzadas por
+    aportaciones -- reconstrucción exacta del bug que causaba el hueco de
+    28.046,15€ (ver AUDITORIA_B5.md): una operación LONG de ida y vuelta
+    con una única compra se contaba a sí misma como recompra reciente de
+    su propia venta.
+    """
+
+    def test_own_lot_not_counted_as_repurchase(self):
+        """
+        Único lote comprado y vendido (ida y vuelta), sin ninguna otra
+        compra cerca -- antes del fix, el modo legado (last_buy_date=fecha
+        de compra de ESTE MISMO lote) diefería la pérdida igualmente. En
+        modo completo, con solo ese lote en purchase_log y excluido
+        explícitamente, no debe diferirse nada.
+        """
+        tracker = WashSaleTracker()
+        tracker.open_lot(buy_date=date(2022, 5, 31), shares=100.0, cost_per_share=413.219)
+        lot_id = tracker.lots[0].lot_id
+
+        gain_raw, _def_rel, consumed_lot_ids = tracker.close_lots_fifo(
+            sell_date=date(2022, 6, 30), shares_to_sell=100.0, sell_price_per_share=376.9859,
+        )
+        assert consumed_lot_ids == [lot_id]
+        assert gain_raw < 0
+
+        computable, deferred = tracker.check_wash_sale(
+            sell_date=date(2022, 6, 30), sell_loss=gain_raw,
+            excluded_lot_ids=consumed_lot_ids,
+        )
+        assert deferred == 0.0, (
+            f"El propio lote vendido no debe contar como recompra -- "
+            f"obtuvo deferred={deferred}"
+        )
+        assert computable == pytest.approx(abs(gain_raw))
+
+    def test_genuine_repurchase_by_other_lot_defers_loss(self):
+        """Con OTRA compra distinta dentro de la ventana, sí debe diferirse."""
+        tracker = WashSaleTracker()
+        tracker.open_lot(buy_date=date(2022, 5, 31), shares=100.0, cost_per_share=413.219)
+        sold_lot_id = tracker.lots[0].lot_id
+
+        gain_raw, _def_rel, consumed_lot_ids = tracker.close_lots_fifo(
+            sell_date=date(2022, 6, 30), shares_to_sell=100.0, sell_price_per_share=376.9859,
+        )
+        # Recompra GENUINA 20 días después de la venta (otro lote distinto).
+        tracker.open_lot(buy_date=date(2022, 7, 20), shares=90.0, cost_per_share=390.0)
+
+        computable, deferred = tracker.check_wash_sale(
+            sell_date=date(2022, 6, 30), sell_loss=gain_raw,
+            excluded_lot_ids=consumed_lot_ids,
+        )
+        assert deferred == pytest.approx(abs(gain_raw))
+        assert computable == 0.0
+
+    def test_repurchase_forward_direction_within_window(self):
+        """Recompra 60 días DESPUÉS de la venta (dentro de la ventana) -- debe diferirse."""
+        tracker = WashSaleTracker()
+        tracker.open_lot(buy_date=date(2023, 1, 1), shares=50.0, cost_per_share=100.0)
+        gain_raw, _, consumed = tracker.close_lots_fifo(
+            sell_date=date(2023, 2, 1), shares_to_sell=50.0, sell_price_per_share=90.0,
+        )
+        tracker.open_lot(buy_date=date(2023, 2, 1) + __import__("datetime").timedelta(days=60),
+                          shares=50.0, cost_per_share=91.0)
+        _, deferred = tracker.check_wash_sale(
+            sell_date=date(2023, 2, 1), sell_loss=gain_raw, excluded_lot_ids=consumed,
+        )
+        assert deferred == pytest.approx(abs(gain_raw))
+
+    def test_repurchase_outside_window_not_deferred(self):
+        """Recompra 70 días después (fuera de la ventana de 61 días) -- no debe diferirse."""
+        tracker = WashSaleTracker()
+        tracker.open_lot(buy_date=date(2023, 1, 1), shares=50.0, cost_per_share=100.0)
+        gain_raw, _, consumed = tracker.close_lots_fifo(
+            sell_date=date(2023, 2, 1), shares_to_sell=50.0, sell_price_per_share=90.0,
+        )
+        tracker.open_lot(buy_date=date(2023, 2, 1) + __import__("datetime").timedelta(days=70),
+                          shares=50.0, cost_per_share=91.0)
+        computable, deferred = tracker.check_wash_sale(
+            sell_date=date(2023, 2, 1), sell_loss=gain_raw, excluded_lot_ids=consumed,
+        )
+        assert deferred == 0.0
+        assert computable == pytest.approx(abs(gain_raw))
+
+    def test_close_lots_fifo_returns_consumed_lot_ids(self):
+        """close_lots_fifo debe devolver los lot_id de TODOS los lotes tocados,
+        íntegra o parcialmente -- antes devolvía un 0.0 fijo sin usar."""
+        tracker = WashSaleTracker()
+        tracker.open_lot(buy_date=date(2023, 1, 1), shares=50.0, cost_per_share=10.0)
+        tracker.open_lot(buy_date=date(2023, 1, 15), shares=50.0, cost_per_share=11.0)
+        id1, id2 = tracker.lots[0].lot_id, tracker.lots[1].lot_id
+        assert id1 != id2
+
+        # Vende 60 acciones: consume todo el lote 1 (50) y parte del lote 2 (10).
+        _, _, consumed = tracker.close_lots_fifo(
+            sell_date=date(2023, 2, 1), shares_to_sell=60.0, sell_price_per_share=9.0,
+        )
+        assert set(consumed) == {id1, id2}
+
+    def test_purchase_log_includes_all_lots_never_pruned(self):
+        """purchase_log conserva TODAS las compras, incluso tras vender/cerrar
+        el lote -- check_wash_sale en modo completo lo necesita íntegro."""
+        tracker = WashSaleTracker()
+        tracker.open_lot(buy_date=date(2023, 1, 1), shares=10.0, cost_per_share=100.0)
+        tracker.close_lots_fifo(
+            sell_date=date(2023, 3, 1), shares_to_sell=10.0, sell_price_per_share=110.0,
+        )
+        assert tracker.lots == []  # el lote se cerró y se eliminó de `lots`
+        assert len(tracker.purchase_log) == 1  # pero sigue en purchase_log
+
+    def test_legacy_mode_unaffected_when_excluded_lot_ids_omitted(self):
+        """Sin excluded_lot_ids, el comportamiento legado (last_buy_date,
+        solo hacia atrás) sigue exactamente igual que antes de B5b."""
+        tracker = WashSaleTracker()
+        _, deferred = tracker.check_wash_sale(
+            sell_date=date(2023, 6, 1), sell_loss=-500.0, last_buy_date=date(2023, 5, 1),
+        )
+        assert deferred == 500.0
 
 
 # =========================================================================== #

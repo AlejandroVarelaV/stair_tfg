@@ -5,6 +5,7 @@ import { clsx } from "clsx";
 import { Card } from "@/components/common/Card";
 import { LupaTooltip } from "@/components/common/LupaTooltip";
 import type { BacktestMetrics } from "@/lib/api/types";
+import { headlineReturn } from "@/lib/utils/headline-return";
 
 interface Props {
   metrics: BacktestMetrics;
@@ -27,6 +28,8 @@ interface Props {
    * Shows a small "(con mismas aportaciones)" note below the benchmark badge.
    */
   hasBenchmarkContributions?: boolean;
+  /** Resultado de ejemplo precalculado (anónimos): muestra el distintivo "ejemplo". */
+  isDemo?: boolean;
 }
 
 function pct(value: number, decimals = 2): string {
@@ -53,10 +56,22 @@ export function BacktestMetricsCard({
   benchmarkTwr,
   benchmarkMwr,
   hasBenchmarkContributions = false,
+  isDemo = false,
 }: Props) {
   const t = useTranslations("simulacion.metrics");
 
   const alpha = metrics.alpha;
+  // null cuando el benchmark B&H no pudo calcularse — sin base de
+  // comparación no hay "bate/pierde" que mostrar, solo el placeholder.
+  const hasAlpha = alpha != null;
+
+  // Con aportaciones la cifra titular es el MWR (TIR); la anualizada sobre
+  // lo aportado baja a línea secundaria dentro de la misma celda.
+  const headline = headlineReturn({
+    metrics,
+    total_contributed_eur: totalContributedEur,
+    mwr,
+  });
 
   const items = [
     {
@@ -67,8 +82,11 @@ export function BacktestMetricsCard({
     },
     {
       key: "annualizedReturn",
-      label: t("annualizedReturn"),
-      value: pct(metrics.annualized_return),
+      label: headline.isMwr ? t("mwrHeadline") : t("annualizedReturn"),
+      value: pct(headline.value),
+      secondary: headline.isMwr
+        ? `${t("annualizedOnContributed")}: ${pct(metrics.annualized_return)}`
+        : null,
       tooltip: null,
     },
     {
@@ -87,9 +105,9 @@ export function BacktestMetricsCard({
     {
       key: "alpha",
       label: t("alpha"),
-      value: pct(alpha),
-      positive: alpha > 0,
-      negative: alpha < 0,
+      value: hasAlpha ? pct(alpha) : "—",
+      positive: hasAlpha && alpha > 0,
+      negative: hasAlpha && alpha < 0,
       tooltip: t("alphaTooltip"),
     },
     {
@@ -103,23 +121,33 @@ export function BacktestMetricsCard({
   return (
     <Card padding="md" className="space-y-4">
       <div className="flex items-center justify-between">
-        <p className="text-xs font-ui font-semibold text-[var(--text-muted)] uppercase tracking-wider">
-          {t("title")}
-        </p>
-        {/* Badge alpha + nota benchmark con aportaciones */}
+        <div className="flex items-center gap-2">
+          <p className="text-xs font-ui font-semibold text-[var(--text-muted)] uppercase tracking-wider">
+            {t("title")}
+          </p>
+          {isDemo && (
+            <span className="text-[10px] font-ui font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-400">
+              {t("demoBadge")}
+            </span>
+          )}
+        </div>
+        {/* Badge alpha + nota benchmark con aportaciones — sin badge si no
+            hay benchmark_return/alpha con el que comparar (ver hasAlpha). */}
         <div className="flex flex-col items-end gap-0.5">
-          <span
-            className={clsx(
-              "text-xs font-ui font-semibold px-2 py-0.5 rounded-full",
-              alpha > 0
-                ? "bg-emerald-500/15 text-emerald-400"
-                : alpha < 0
-                ? "bg-red-500/15 text-red-400"
-                : "bg-[var(--bg-card)] text-[var(--text-muted)]"
-            )}
-          >
-            {alpha > 0 ? t("beatsBenchmark") : alpha < 0 ? t("losesBenchmark") : t("matchesBenchmark")}
-          </span>
+          {hasAlpha && (
+            <span
+              className={clsx(
+                "text-xs font-ui font-semibold px-2 py-0.5 rounded-full",
+                alpha > 0
+                  ? "bg-emerald-500/15 text-emerald-400"
+                  : alpha < 0
+                  ? "bg-red-500/15 text-red-400"
+                  : "bg-[var(--bg-card)] text-[var(--text-muted)]"
+              )}
+            >
+              {alpha > 0 ? t("beatsBenchmark") : alpha < 0 ? t("losesBenchmark") : t("matchesBenchmark")}
+            </span>
+          )}
           {hasBenchmarkContributions && (
             <span className="text-[10px] font-ui text-[var(--text-muted)] italic">
               {t("benchmarkContributionsNote")}
@@ -135,7 +163,14 @@ export function BacktestMetricsCard({
               key={item.key}
               className="rounded-md bg-[var(--bg-base)] border border-[var(--border)] px-3 py-2.5 space-y-0.5"
             >
-              <dt className="text-xs font-ui text-[var(--text-muted)] truncate">{item.label}</dt>
+              <dt
+                className={clsx(
+                  "text-xs font-ui text-[var(--text-muted)]",
+                  "secondary" in item && item.secondary ? "leading-snug" : "truncate"
+                )}
+              >
+                {item.label}
+              </dt>
               <dd
                 className={clsx(
                   "text-lg font-display font-bold",
@@ -148,6 +183,9 @@ export function BacktestMetricsCard({
               >
                 {item.value}
               </dd>
+              {"secondary" in item && item.secondary && (
+                <dd className="text-[11px] font-ui text-[var(--text-muted)]">{item.secondary}</dd>
+              )}
             </div>
           );
 

@@ -134,7 +134,6 @@ export interface OptimizationStatusResponse {
 }
 
 export interface LaunchOptimizationRequest {
-  session_id:  string;
   model_name:  string;
   granularity: string;
   horizon:     number;
@@ -320,11 +319,20 @@ export interface BacktestMetrics {
   win_rate: number;
   n_trades: number;
   final_capital: number;
-  benchmark_return: number;
-  alpha: number;
+  /** null cuando el benchmark B&H no pudo calcularse (ver alpha). */
+  benchmark_return: number | null;
+  /** null cuando benchmark_return es null — no hay base para compararse. */
+  alpha: number | null;
 }
 
 export interface BacktestResponse {
+  /**
+   * Primera y última fecha REALMENTE simuladas (primer/último paso del motor,
+   * BacktestResult.period_start/period_end), no las pedidas: si no hay datos
+   * al principio del rango pedido, start_date es posterior a la fecha pedida.
+   */
+  start_date: string;
+  end_date: string;
   equity_curve: EquityPoint[];
   metrics: BacktestMetrics;
   tax_regime: string;
@@ -358,6 +366,18 @@ export interface BacktestResponse {
    */
   mwr?: number | null;
   costs_breakdown?: CostsBreakdown | null;
+  /**
+   * Timestamp ISO 8601 del último entrenamiento del modelo usado en
+   * strategy_name="model_signal". Ausente/null si el backend aún no lo
+   * expone o la estrategia no usa un modelo — el aviso "dentro de muestra"
+   * cae entonces a un texto genérico (ver BacktestPanel).
+   */
+  model_trained_at?: string | null;
+  /**
+   * Solo presente en el resultado de ejemplo precalculado que se sirve a
+   * anónimos desde /demo/backtest_demo.json — nunca lo emite el backend.
+   */
+  is_demo?: boolean;
 }
 
 // ─── AI Analysis ─────────────────────────────────────────────────────────────
@@ -590,12 +610,31 @@ export interface RetrainStatusResponse {
   job_id: string;
   model_name: string;
   ticker: string;
-  status: "queued" | "running" | "done" | "error";
+  /**
+   * Estado real de la tabla `jobs` (CHECK jobs_status_check en
+   * database/migrations/032_jobs.sql), sin colapsar. No incluye 'timeout':
+   * ese estado solo existe para optuna_jobs (/optimize), la tabla `jobs`
+   * de retrain no lo admite.
+   */
+  status: "queued" | "running" | "done" | "failed" | "cancelled";
   progress: number | null;
   result: Record<string, unknown> | null;
+  /** Mensaje si status='failed'. Puede llevar texto neutro si status='cancelled', pero no lo uses para distinguir estados: usa 'status'. */
   error: string | null;
   started_at: string | null;
   completed_at: string | null;
+}
+
+/**
+ * 'cancelled' (job en cola, cancelado ya) o 'running' (cancelación
+ * solicitada, pendiente de que el worker la recoja en su próximo
+ * checkpoint entre folds). NO confirma que el job ya terminó — para eso
+ * hay que seguir el polling de RetrainStatusResponse.
+ */
+export interface RetrainCancelResponse {
+  job_id: string;
+  status: "cancelled" | "running";
+  message: string;
 }
 
 // ─── Predictions (Fase 5) ─────────────────────────────────────────────────────

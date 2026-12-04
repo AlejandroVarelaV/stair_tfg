@@ -2,6 +2,7 @@
 
 import { type ReactNode, forwardRef, useId, useState } from "react";
 import { clsx } from "clsx";
+import { useReducedMotion } from "framer-motion";
 import { CardPattern } from "./CardPattern";
 
 interface PlayingCardProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -14,6 +15,7 @@ interface PlayingCardProps extends React.HTMLAttributes<HTMLDivElement> {
 export const PlayingCard = forwardRef<HTMLDivElement, PlayingCardProps>(
   ({ header, body, footer, showBack = false, className, ...rest }, ref) => {
     const [hovered, setHovered] = useState(false);
+    const reduceMotion = useReducedMotion();
     // useId produce algo como ":r0:" — saneamos los dos puntos para ids SVG válidos
     const reactId = useId().replace(/[:]/g, "c");
 
@@ -33,7 +35,7 @@ export const PlayingCard = forwardRef<HTMLDivElement, PlayingCardProps>(
             minHeight: 320,
             transformStyle: "preserve-3d",
             transition: "transform 200ms ease",
-            transform: hovered
+            transform: hovered && !reduceMotion
               ? "rotateY(3deg) translateY(-4px)"
               : "rotateY(0deg) translateY(0px)",
           }}

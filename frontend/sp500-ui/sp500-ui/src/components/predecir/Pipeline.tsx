@@ -17,6 +17,7 @@ interface Props {
   toggleNuevoEntrenamiento: boolean;
   onToggleNuevoEntrenamiento: (v: boolean) => void;
   hyperparamsDirty: boolean;
+  onReset: () => void;
 }
 
 export function Pipeline({
@@ -29,6 +30,7 @@ export function Pipeline({
   toggleNuevoEntrenamiento,
   onToggleNuevoEntrenamiento,
   hyperparamsDirty,
+  onReset,
 }: Props) {
   const t = useTranslations("predecir.pipeline");
 
@@ -73,6 +75,7 @@ export function Pipeline({
           toggleNuevoEntrenamiento={toggleNuevoEntrenamiento}
           onToggleNuevoEntrenamiento={onToggleNuevoEntrenamiento}
           hyperparamsDirty={hyperparamsDirty}
+          onReset={onReset}
           summary={{
             ticker: state.ticker,
             modelName: state.modelName,

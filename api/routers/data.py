@@ -109,7 +109,7 @@ def get_prices(
         )
     except Exception as exc:
         logger.error("Error al leer precios de DB: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error de base de datos: {exc}")
+        raise HTTPException(status_code=500, detail="Error de base de datos.")
 
     if df.empty:
         raise HTTPException(
@@ -233,7 +233,7 @@ def get_features(
         )
     except Exception as exc:
         logger.error("Error al leer features de DB: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error de base de datos: {exc}")
+        raise HTTPException(status_code=500, detail="Error de base de datos.")
 
     if df.empty:
         raise HTTPException(
@@ -321,7 +321,7 @@ def get_sentiment(
         )
     except Exception as exc:
         logger.error("Error al leer sentimiento de DB: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error de base de datos: {exc}")
+        raise HTTPException(status_code=500, detail="Error de base de datos.")
 
     if df.empty:
         raise HTTPException(
@@ -440,7 +440,7 @@ def get_constituents(
         )
     except Exception as exc:
         logger.error("Error al leer constituents de DB: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error de base de datos: {exc}")
+        raise HTTPException(status_code=500, detail="Error de base de datos.")
 
     if df.empty:
         raise HTTPException(
@@ -557,7 +557,7 @@ def get_data_stats(
         df = pd.read_sql(query, con=_engine, params=params, parse_dates=["date"])
     except Exception as exc:
         logger.error("Error al leer columna '%s' de DB: %s", column, exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error de base de datos: {exc}")
+        raise HTTPException(status_code=500, detail="Error de base de datos.")
 
     if df.empty:
         raise HTTPException(
@@ -579,7 +579,7 @@ def get_data_stats(
         raise HTTPException(status_code=422, detail=str(exc))
     except Exception as exc:
         logger.error("Error en tests estadísticos: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error en cómputo estadístico: {exc}")
+        raise HTTPException(status_code=500, detail="Error en cómputo estadístico.")
 
     return StatisticalTestsResponse(
         ticker=ticker,
@@ -652,7 +652,7 @@ def get_news(
         )
     except Exception as exc:
         logger.error("Error al leer noticias de DB: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error de base de datos: {exc}")
+        raise HTTPException(status_code=500, detail="Error de base de datos.")
 
     if df.empty:
         raise HTTPException(
@@ -706,7 +706,7 @@ def get_briefing(
         cached = read_cached_briefing(_engine, today_str, ticker, locale)
     except Exception as exc:
         logger.error("Error al leer caché de briefing: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error de base de datos: {exc}")
+        raise HTTPException(status_code=500, detail="Error de base de datos.")
 
     if cached is not None:
         logger.info("Briefing servido de caché: ticker=%s locale=%s date=%s", ticker, locale, today)
@@ -725,7 +725,7 @@ def get_briefing(
         raise HTTPException(status_code=404, detail=str(exc))
     except Exception as exc:
         logger.error("Error al leer noticias para briefing: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error de base de datos: {exc}")
+        raise HTTPException(status_code=500, detail="Error de base de datos.")
 
     if not os.getenv("GROQ_API_KEY", "").strip():
         raise HTTPException(status_code=503, detail="GROQ_API_KEY no configurada.")
@@ -737,7 +737,7 @@ def get_briefing(
         raise HTTPException(status_code=503, detail="Groq API no disponible.")
     except Exception as exc:
         logger.error("Error generando briefing: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error generando briefing: {exc}")
+        raise HTTPException(status_code=500, detail="Error generando briefing.")
 
     # ── 3. Guardar en caché para el resto del día ─────────────────────────────
     try:

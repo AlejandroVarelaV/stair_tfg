@@ -3,6 +3,14 @@ api/workers.py
 ===============
 Gestión de jobs de reentrenamiento en background.
 
+RETIRADO de POST /retrain: api/routers/models.py ya no importa create_job,
+get_job ni run_retrain_job de este módulo — /retrain encola en la tabla
+`jobs` (api/jobs/queue.py) y lo procesa scripts/run_job_worker.py. Este
+módulo se conserva porque data_pipeline/tests/test_hpo.py
+(TestWorkersRunRetrainJob) y test_gru.py siguen importando run_retrain_job
+directamente para testear su firma/comportamiento en aislamiento. Si esos
+tests se retiran o se migran, este archivo puede borrarse entero.
+
 DISEÑO:
   FastAPI BackgroundTasks ejecuta las tareas en el mismo proceso,
   en un thread separado. Para el TFG esto es suficiente: un solo
@@ -51,7 +59,9 @@ _job_store: Dict[str, Dict[str, Any]] = {}
 _store_lock = threading.Lock()
 
 
+# =========================================================================== #
 # API pública del store                                                         #
+# =========================================================================== #
 
 
 def create_job(
@@ -113,7 +123,9 @@ def _update_job(job_id: str, **fields: Any) -> None:
             _job_store[job_id].update(fields)
 
 
+# =========================================================================== #
 # Tarea de reentrenamiento (ejecutada por BackgroundTasks)                     #
+# =========================================================================== #
 
 
 def run_retrain_job(

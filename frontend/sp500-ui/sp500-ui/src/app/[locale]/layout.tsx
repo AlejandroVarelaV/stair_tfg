@@ -1,13 +1,18 @@
 import type { Metadata } from "next";
 import { Plus_Jakarta_Sans, Syne, Inter } from "next/font/google";
 import { NextIntlClientProvider } from "next-intl";
-import { getMessages } from "next-intl/server";
+import { getMessages, getTranslations } from "next-intl/server";
+import { notFound } from "next/navigation";
 import "../globals.css";
 import Script from "next/script";
+import { Analytics } from "@vercel/analytics/next";
 import { QueryProvider } from "@/lib/api/QueryProvider";
+import { SessionProvider } from "@/lib/auth/SessionProvider";
 import { themeSyncScriptContent } from "@/lib/theme/ThemeSyncScript";
 import { ThemeSyncer } from "@/lib/theme/ThemeSyncer";
 import { Footer } from "@/components/common/Footer";
+import { locales, type Locale } from "@/i18n";
+import { SITE_URL, SITE_NAME } from "@/lib/seo/metadata";
 
 const jakarta = Plus_Jakarta_Sans({
   subsets: ["latin-ext"],
@@ -30,11 +35,25 @@ const inter = Inter({
   display: "swap",
 });
 
-export const metadata: Metadata = {
-  title: "StAIr — Plataforma de análisis financiero S&P 500",
-  description:
-    "Predicciones, backtest y análisis de modelos para el índice S&P 500",
-};
+export async function generateMetadata({
+  params,
+}: {
+  params: { locale: string };
+}): Promise<Metadata> {
+  const locale = locales.includes(params.locale as Locale)
+    ? (params.locale as Locale)
+    : "es";
+  const t = await getTranslations({ locale, namespace: "meta.home" });
+
+  return {
+    metadataBase: new URL(SITE_URL),
+    title: {
+      default: t("title"),
+      template: `%s — ${SITE_NAME}`,
+    },
+    description: t("description"),
+  };
+}
 
 export default async function LocaleLayout({
   children,
@@ -43,7 +62,27 @@ export default async function LocaleLayout({
   children: React.ReactNode;
   params: { locale: string };
 }) {
+  if (!locales.includes(params.locale as Locale)) {
+    notFound();
+  }
+
   const messages = await getMessages();
+
+  const jsonLd = [
+    {
+      "@context": "https://schema.org",
+      "@type": "Organization",
+      name: SITE_NAME,
+      url: SITE_URL,
+      logo: `${SITE_URL}/icon.png`,
+    },
+    {
+      "@context": "https://schema.org",
+      "@type": "WebSite",
+      name: SITE_NAME,
+      url: SITE_URL,
+    },
+  ];
 
   return (
     <html
@@ -57,11 +96,18 @@ export default async function LocaleLayout({
           strategy="beforeInteractive"
           dangerouslySetInnerHTML={{ __html: themeSyncScriptContent }}
         />
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+        />
         <NextIntlClientProvider messages={messages}>
           <ThemeSyncer />
-          <QueryProvider>{children}</QueryProvider>
+          <SessionProvider>
+            <QueryProvider>{children}</QueryProvider>
+          </SessionProvider>
           <Footer />
         </NextIntlClientProvider>
+        <Analytics />
       </body>
     </html>
   );

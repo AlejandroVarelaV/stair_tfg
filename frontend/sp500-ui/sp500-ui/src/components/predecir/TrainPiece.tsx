@@ -13,6 +13,7 @@ interface Props {
   toggleNuevoEntrenamiento: boolean;
   onToggleNuevoEntrenamiento: (v: boolean) => void;
   hyperparamsDirty: boolean;
+  onReset: () => void;
   summary: {
     ticker: string;
     modelName: string;
@@ -29,6 +30,7 @@ export function TrainPiece({
   toggleNuevoEntrenamiento,
   onToggleNuevoEntrenamiento,
   hyperparamsDirty,
+  onReset,
   summary,
 }: Props) {
   const t = useTranslations("predecir.pieces.train");
@@ -98,6 +100,17 @@ export function TrainPiece({
           ? t("training")
           : t("startTrain")}
       </Button>
+
+      <div className="pt-2 border-t border-[var(--border)]">
+        <button
+          type="button"
+          onClick={onReset}
+          disabled={isTraining}
+          className="w-full mt-2 py-2 rounded-md text-xs font-ui font-medium text-[var(--text-muted)] border border-[var(--border)] bg-transparent hover:text-[var(--text-primary)] hover:border-[var(--accent)] transition-colors duration-150 disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          {t("reset")}
+        </button>
+      </div>
     </PipelinePiece>
   );
 }

@@ -599,6 +599,17 @@ def _normalise_yfinance_columns(
 # Task: fetch_macro_data
 # ─────────────────────────────────────────────────────────────────────────────
 
+# [N2] Suelo de ventana hacia atrás para fetch_macro_data, independiente de
+# last_dates. Una serie de baja frecuencia (mensual, p.ej. FEDFUNDS o — antes
+# de la corrección de N1 — TB3MS) no tiene NINGUNA observación dentro de la
+# ventana de 2-3 días que produce un cron diario (last_dates + 1 -> hoy);
+# FRED la devuelve vacía y la feature queda NULL sin que nadie se entere.
+# 90 días cubre con margen cualquier periodicidad mensual/trimestral. FRED no
+# cobra por pedir de más y el UPSERT en storage.py ya deduplica por
+# (ticker, date), así que sobra-pedir es gratis.
+_MIN_FRED_LOOKBACK_DAYS = 90
+
+
 @task(
     name="fetch_macro_data",
     retries=3,
@@ -613,8 +624,13 @@ def fetch_macro_data(
     """
     Fetch macroeconomic data from FRED.
 
-    Date range: min(last_dates) + 1 → today.
-    Using min ensures coverage for the ticker with the oldest last date.
+    Date range: min(fetch_end - _MIN_FRED_LOOKBACK_DAYS, min(last_dates) + 1) → today.
+    Using min(last_dates) ensures coverage for the ticker with the oldest last
+    date; the lookback floor ([N2]) ensures the window is never narrower than
+    _MIN_FRED_LOOKBACK_DAYS days, regardless of how recent last_dates is — a
+    low-frequency series (monthly/quarterly) can otherwise have zero
+    observations inside a 2-3 day incremental window and silently come back
+    empty every single day.
 
     [FIX-5] FRED scope note:
       Using min() can cause unnecessary re-fetch if tickers have divergent
@@ -640,15 +656,23 @@ def fetch_macro_data(
         fred_api_key = get_secret("fred-api-key", "FRED_API_KEY")
         fred         = Fred(api_key=fred_api_key)
 
-        existing    = [d for d in last_dates.values() if d is not None]
-        fetch_start = (
+        existing       = [d for d in last_dates.values() if d is not None]
+        computed_start = (
             min(existing) + timedelta(days=1)
             if existing
             else date.fromisoformat(start_date_fallback)
         )
         fetch_end = date.today()
 
+        # [N2] Suelo de 90 días: nunca se pide una ventana más corta que
+        # esto, sin importar lo reciente que sea last_dates. Ver comentario
+        # de _MIN_FRED_LOOKBACK_DAYS arriba.
+        floor_start = fetch_end - timedelta(days=_MIN_FRED_LOOKBACK_DAYS)
+        fetch_start = min(computed_start, floor_start)
+
         # Guard: FRED rejects observation_start > observation_end with HTTP 400
+        # (con el suelo de arriba esto ya no debería alcanzarse en la práctica,
+        # salvo un start_date_fallback mal configurado en el futuro).
         if fetch_start > fetch_end:
             msg = (
                 f"FRED fetch skipped: all tickers up to date "
@@ -677,13 +701,31 @@ def fetch_macro_data(
 
             non_null = int(data.notna().sum())
             null_pct = 100.0 * data.isna().mean() if len(data) > 0 else 100.0
-            prefect_log.info(
-                f"FRED [{series_id}] → '{col_name}': "
-                f"{non_null} non-null obs, {null_pct:.1f}% NaN"
-            )
-            file_log.info(
-                f"FRED [{series_id}] '{col_name}': {non_null} obs, {null_pct:.1f}% NaN"
-            )
+
+            # [N4] Con el suelo de _MIN_FRED_LOOKBACK_DAYS (N2) en vigor, 0
+            # observaciones en esta ventana ya no es "sin novedad desde ayer"
+            # — es un fallo real (serie mal configurada, FRED caído, clave
+            # inválida) y debe quedar como WARNING, no enterrado en un INFO
+            # que nadie revisa a diario.
+            if non_null == 0:
+                prefect_log.warning(
+                    f"FRED [{series_id}] → '{col_name}': 0 non-null obs en "
+                    f"ventana [{fetch_start}, {fetch_end}] "
+                    f"({_MIN_FRED_LOOKBACK_DAYS}d de suelo mínimo) — "
+                    f"posible fallo de fuente, no ausencia esperada de dato."
+                )
+                file_log.warning(
+                    f"FRED [{series_id}] '{col_name}': 0 obs en ventana de "
+                    f"{_MIN_FRED_LOOKBACK_DAYS}d — fallo real, no NULL esperado."
+                )
+            else:
+                prefect_log.info(
+                    f"FRED [{series_id}] → '{col_name}': "
+                    f"{non_null} non-null obs, {null_pct:.1f}% NaN"
+                )
+                file_log.info(
+                    f"FRED [{series_id}] '{col_name}': {non_null} obs, {null_pct:.1f}% NaN"
+                )
 
             series_dfs[col_name] = data
 

@@ -14,7 +14,10 @@
 # =============================================================================
 
 # ── Stage 1: builder — instala dependencias Python ────────────────────────────
-FROM python:3.12-slim AS builder
+# Base fijada por digest: la etiqueta 3.12-slim es flotante y el día que Docker
+# Hub la republique se invalidarían todas las capas. Este digest es el que
+# BuildKit resolvió en el último build.
+FROM python:3.12-slim@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea AS builder
 
 WORKDIR /build
 
@@ -27,20 +30,18 @@ RUN pip install --upgrade --no-cache-dir pip
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
-COPY deploy/requirements.lock.txt ./requirements.lock.txt
-
-# torch==2.11.0+cpu solo existe en el índice de PyTorch (sufijo +cpu no está en PyPI)
+# Requirements segun arquitectura: lock (x86) por defecto; en la VM ARM pasar
+#   --build-arg REQ_FILE=deploy/requirements.arm.txt
+ARG REQ_FILE=deploy/requirements.lock.txt
+COPY ${REQ_FILE} ./requirements.txt
+# El indice de PyTorch cubre el wheel CPU; el pin de torch para ARM va en arm.txt
 RUN pip install --no-cache-dir \
     --extra-index-url https://download.pytorch.org/whl/cpu \
-    -r requirements.lock.txt
-
+    -r requirements.txt
 
 # ── Stage 2: runtime — imagen final mínima ───────────────────────────────────
-FROM python:3.12-slim AS runtime
-
-LABEL org.opencontainers.image.title="stair-backend" \
-      org.opencontainers.image.description="S&P500 Analyst — FastAPI backend" \
-      org.opencontainers.image.source="https://github.com/stair-tfg"
+# Misma base fijada por digest que el builder (ver nota en el stage 1).
+FROM python:3.12-slim@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea AS runtime
 
 # Venv del builder: contiene todas las deps Python sin las herramientas de build
 COPY --from=builder /opt/venv /opt/venv
@@ -51,10 +52,27 @@ WORKDIR /app
 # Código fuente necesario en runtime.
 # data_pipeline/ incluye config/settings.yaml automáticamente.
 # database/ incluye migrate.py y las migraciones SQL.
-# NO se copia: frontend/, models/ (volumen), scripts/, docs/, tests/
+# scripts/ incluye run_job_worker.py (servicio worker en docker-compose.yml);
+# su cierre de imports solo toca api/, data_pipeline/ y el propio script, pero
+# se copia entero (es minúsculo) para evitar sorpresas de imports transitivos.
+# NO se copia: frontend/, models/ (volumen), docs/, tests/
 COPY api/           ./api/
 COPY data_pipeline/ ./data_pipeline/
 COPY database/      ./database/
+COPY scripts/       ./scripts/
+
+# Metadatos OCI (solo labels, no crean capas). GHCR usa image.source para
+# vincular el paquete publicado a su repositorio en GitHub.
+LABEL org.opencontainers.image.title="stair-backend" \
+      org.opencontainers.image.description="S&P500 Analyst — FastAPI backend" \
+      org.opencontainers.image.source="https://github.com/AlejandroVarelaV/TFG_Alejandro_Varela"
+
+# Sello de commit: permite verificar dentro del contenedor en producción qué
+# código corre, con `docker exec <contenedor> printenv GIT_SHA`, sin depender
+# de los metadatos del registro.
+ARG GIT_SHA=unknown
+ENV GIT_SHA=${GIT_SHA}
+LABEL org.opencontainers.image.revision=${GIT_SHA}
 
 # Runtime environment
 ENV PYTHONUNBUFFERED=1 \

@@ -7,17 +7,23 @@ ENDPOINTS:
   POST   /api/v1/models/optimize               → lanzar job de optimización
   GET    /api/v1/models/optimize/{job_id}/status → estado + progreso
   DELETE /api/v1/models/optimize/{job_id}      → cancelar job
-  GET    /api/v1/models/optimize/history        → últimos 20 jobs de una sesión
+  GET    /api/v1/models/optimize/history        → últimos 20 jobs del usuario
   GET    /api/v1/models/optimize/study/trials   → historial de trials para chart
   GET    /api/v1/models/optimize/study/best_params → mejores hiperparámetros del estudio
   DELETE /api/v1/models/optimize/study          → destruir estudio completo (empezar de cero)
 
 SALVAGUARDAS ANTI-DoS:
-  - Máximo 1 job activo por session_id.
+  - Máximo 1 job activo por usuario autenticado (owner_user_id).
   - Máximo 2 jobs activos globales (configurable en settings.yaml).
   - HTTP 429 con Retry-After estimado si se excede algún límite.
   - Timeout por estudio: 60 min. Timeout por trial: 5 min.
   - cancel_requested: flag cooperativo leído por el thread en cada trial.
+
+AISLAMIENTO POR USUARIO:
+  Todos los endpoints requieren autenticación (get_current_user). El estudio
+  Optuna se nombra "{model}_{gran}_{horizon}d_{task}_u{user_id}" — cada
+  usuario tiene su propio estudio, sin acceso a los de otros. Los estudios
+  globales antiguos (sin sufijo _u) quedan huérfanos: ningún path los nombra.
 
 ARQUITECTURA:
   ThreadPoolExecutor(max_workers=MAX_CONCURRENT_GLOBAL) gestionado como
@@ -32,15 +38,17 @@ import logging
 import os
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
+from api.auth.dependencies import get_current_user, get_verified_user
 from api.training_guard import require_training_enabled
 
 # Top-level imports for study functions — needed so tests can mock via
@@ -59,6 +67,24 @@ except ImportError:  # allow import without optuna installed
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["Optimization"])
+
+# Mensaje idéntico exista o no el job: un job_id mal formado (posible intento
+# de inyección en el CAST a UUID) y uno inexistente deben ser indistinguibles
+# desde fuera, sin reflejar la entrada del usuario en la respuesta.
+_JOB_NOT_FOUND = HTTPException(status_code=404, detail="Job no encontrado.")
+
+
+def _parse_job_id(job_id: str) -> uuid.UUID:
+    """Valida que job_id es un UUID bien formado antes de tocar la BD.
+
+    Evita que un valor arbitrario llegue a un CAST(:jid AS UUID) en Postgres,
+    que lanzaría un DataError cuyo texto (incluye la query y los parámetros)
+    no debe llegar nunca al cliente.
+    """
+    try:
+        return uuid.UUID(job_id)
+    except ValueError:
+        raise _JOB_NOT_FOUND from None
 
 # ---------------------------------------------------------------------------
 # Configuración desde entorno (override en tests con env vars)
@@ -102,7 +128,6 @@ def _get_executor() -> ThreadPoolExecutor:
 # ---------------------------------------------------------------------------
 
 class OptimizeRequest(BaseModel):
-    session_id:  str  = Field(description="UUID de sesión del frontend.")
     model_name:  str  = Field(description="Modelo a optimizar. Debe ser arbóreo.")
     granularity: str  = Field(default="daily",      description="daily|weekly|monthly.")
     horizon:     int  = Field(default=5, ge=1, le=252, description="Horizonte en días.")
@@ -184,14 +209,14 @@ def _get_storage_url() -> str:
     return f"{DB_URL}?options=-c%20search_path%3Doptuna_studies"
 
 
-def _count_study_trials(model_name: str, granularity: str, horizon: int, task_type: str) -> int:
+def _count_study_trials(model_name: str, granularity: str, horizon: int, task_type: str, user_id: int) -> int:
     """Cuenta los trials actuales de un estudio. Devuelve 0 si no existe."""
     try:
         from data_pipeline.ml.optuna_studies import get_study_name  # noqa: PLC0415
         from optuna.storages import RDBStorage  # noqa: PLC0415
         import optuna  # noqa: PLC0415
 
-        study_name = get_study_name(model_name, granularity, horizon, task_type)
+        study_name = get_study_name(model_name, granularity, horizon, task_type, user_id=user_id)
         storage = RDBStorage(url=_get_storage_url())
         study = optuna.load_study(study_name=study_name, storage=storage)
         return len(study.trials)
@@ -199,26 +224,30 @@ def _count_study_trials(model_name: str, granularity: str, horizon: int, task_ty
         return 0
 
 
-def _count_active_for_study(model_name: str, granularity: str, horizon: int, task_type: str) -> int:
-    """Cuenta jobs activos (pending/running) para el combo model/gran/horizon/task."""
+def _count_active_for_study(model_name: str, granularity: str, horizon: int, task_type: str, user_id: int) -> int:
+    """Cuenta jobs activos (pending/running) para el combo model/gran/horizon/task
+    Y dueño. Con estudios por-usuario, el estudio que escribe un job es
+    "{combo}_u{owner_user_id}" — un job de OTRO usuario en el mismo combo
+    escribe en un estudio Optuna distinto y no supone riesgo de concurrencia
+    para el estudio propio, así que no debe bloquear su borrado."""
     sql = text(
         "SELECT COUNT(*) FROM optuna_jobs "
         "WHERE model_name=:m AND granularity=:g AND horizon=:h AND task_type=:t "
-        "AND status IN ('pending','running')"
+        "AND owner_user_id=:uid AND status IN ('pending','running')"
     )
     with _engine.connect() as conn:
         return int(conn.execute(sql, {
-            "m": model_name, "g": granularity, "h": horizon, "t": task_type,
+            "m": model_name, "g": granularity, "h": horizon, "t": task_type, "uid": user_id,
         }).scalar() or 0)
 
 
-def _count_active_for_session(session_id: str) -> int:
+def _count_active_for_user(user_id: int) -> int:
     sql = text(
         "SELECT COUNT(*) FROM optuna_jobs "
-        "WHERE session_id = :sid AND status IN ('pending','running')"
+        "WHERE owner_user_id = :uid AND status IN ('pending','running')"
     )
     with _engine.connect() as conn:
-        return int(conn.execute(sql, {"sid": session_id}).scalar() or 0)
+        return int(conn.execute(sql, {"uid": user_id}).scalar() or 0)
 
 
 def _count_active_global() -> int:
@@ -236,23 +265,23 @@ def _estimate_retry_after() -> int:
 
 
 def _insert_job(
-    session_id: str, model_name: str, granularity: str,
+    owner_user_id: int, model_name: str, granularity: str,
     horizon: int, task_type: str, n_trials: int,
     n_trials_study_at_start: int = 0,
 ) -> str:
     sql = text(
         """
         INSERT INTO optuna_jobs
-            (session_id, model_name, granularity, horizon, task_type,
+            (owner_user_id, model_name, granularity, horizon, task_type,
              status, n_trials_total, n_trials_study_at_start)
         VALUES
-            (:sid, :model, :gran, :horizon, :task, 'pending', :n_trials, :snap)
+            (:uid, :model, :gran, :horizon, :task, 'pending', :n_trials, :snap)
         RETURNING job_id::TEXT
         """
     )
     with _engine.begin() as conn:
         row = conn.execute(sql, {
-            "sid": session_id, "model": model_name, "gran": granularity,
+            "uid": owner_user_id, "model": model_name, "gran": granularity,
             "horizon": horizon, "task": task_type, "n_trials": n_trials,
             "snap": n_trials_study_at_start,
         }).fetchone()
@@ -275,7 +304,7 @@ def _get_job_row(job_id: str) -> Optional[dict]:
         SELECT job_id::TEXT, status, n_trials_done, n_trials_total,
                best_sharpe, started_at, finished_at, error_message,
                estimated_remaining_sec, cancel_requested,
-               n_trials_study_at_start
+               n_trials_study_at_start, owner_user_id
         FROM optuna_jobs
         WHERE job_id = CAST(:jid AS UUID)
         """
@@ -299,6 +328,7 @@ def _get_job_row(job_id: str) -> Optional[dict]:
         "cancel_requested":          row[9],
         "n_trials_study_at_start":   snap,
         "n_trials_this_session":     max(0, n_done - snap),
+        "owner_user_id":             row[11],
     }
 
 
@@ -313,6 +343,7 @@ def _run_optimize_job(
     horizon: int,
     task_type: str,
     n_trials: int,
+    user_id: int,
 ) -> None:
     """
     Ejecuta el estudio Optuna en un thread del executor.
@@ -346,6 +377,7 @@ def _run_optimize_job(
             horizon=horizon,
             task_type=task_type,
             db_url=DB_URL,
+            user_id=user_id,
         )
 
         # ── Trial callback: actualiza BD + comprueba cancelación ─────────── #
@@ -441,16 +473,21 @@ _OPTUNA_SUPPORTED_MODELS = {"xgboost", "xgboost_clf", "random_forest", "random_f
         422: {"description": "Modelo no soportado o parámetros inválidos."},
     },
 )
-def launch_optimization(request: OptimizeRequest) -> OptimizeJobResponse:
+def launch_optimization(
+    request: OptimizeRequest,
+    current_user: dict = Depends(get_verified_user),
+) -> OptimizeJobResponse:
     """
     Lanza un job de optimización Optuna en background (ThreadPoolExecutor).
 
     Salvaguardas:
-      - 1 activo por session_id.
+      - 1 activo por usuario autenticado.
       - 2 activos globales.
       - Retorna HTTP 429 con Retry-After si se excede algún límite.
     """
     require_training_enabled()
+    uid = current_user["id"]
+
     if request.model_name not in _OPTUNA_SUPPORTED_MODELS:
         raise HTTPException(
             status_code=422,
@@ -462,20 +499,20 @@ def launch_optimization(request: OptimizeRequest) -> OptimizeJobResponse:
 
     n_trials = min(request.n_trials, MAX_N_TRIALS)
 
-    # ── Rate limiting por sesión ─────────────────────────────────────────── #
+    # ── Rate limiting por usuario ─────────────────────────────────────────── #
     try:
-        active_session = _count_active_for_session(request.session_id)
+        active_user = _count_active_for_user(uid)
     except Exception as exc:
-        logger.error("Rate limit check (session) failed: %s", exc)
+        logger.error("Rate limit check (user) failed: %s", exc)
         raise HTTPException(status_code=503, detail="BD no disponible.") from exc
 
-    if active_session >= MAX_CONCURRENT_SESSION:
+    if active_user >= MAX_CONCURRENT_SESSION:
         raise HTTPException(
             status_code=429,
             headers={"Retry-After": str(_estimate_retry_after())},
             detail={
                 "error": "rate_limit_exceeded",
-                "reason": "max_per_session",
+                "reason": "max_per_user",
                 "retry_after_sec": _estimate_retry_after(),
             },
         )
@@ -502,12 +539,13 @@ def launch_optimization(request: OptimizeRequest) -> OptimizeJobResponse:
     # Contar trials acumulados en el estudio antes de crear el job.
     # Si el estudio no existe aún, devuelve 0.
     snap = _count_study_trials(
-        request.model_name, request.granularity, request.horizon, request.task_type
+        request.model_name, request.granularity, request.horizon, request.task_type,
+        user_id=uid,
     )
 
     try:
         job_id = _insert_job(
-            session_id=request.session_id,
+            owner_user_id=uid,
             model_name=request.model_name,
             granularity=request.granularity,
             horizon=request.horizon,
@@ -527,12 +565,13 @@ def launch_optimization(request: OptimizeRequest) -> OptimizeJobResponse:
         horizon=request.horizon,
         task_type=request.task_type,
         n_trials=n_trials,
+        user_id=uid,
     )
 
     logger.info(
-        "Job %s lanzado: %s/%s/h%d/%s, session=%s, n_trials=%d",
+        "Job %s lanzado: %s/%s/h%d/%s, owner=%s, n_trials=%d",
         job_id, request.model_name, request.granularity, request.horizon,
-        request.task_type, request.session_id, n_trials,
+        request.task_type, uid, n_trials,
     )
 
     return OptimizeJobResponse(
@@ -556,18 +595,21 @@ def launch_optimization(request: OptimizeRequest) -> OptimizeJobResponse:
     summary="Estado de un job de optimización",
     responses={404: {"description": "job_id no encontrado."}},
 )
-def optimize_status(job_id: str) -> OptimizeStatusResponse:
+def optimize_status(
+    job_id: str,
+    current_user: dict = Depends(get_current_user),
+) -> OptimizeStatusResponse:
     """Devuelve el estado actual del job: pending|running|done|failed|timeout|cancelled."""
+    _parse_job_id(job_id)
+
     try:
         row = _get_job_row(job_id)
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        logger.error("optimize_status: fallo consultando job %s: %s", job_id, exc, exc_info=True)
+        raise HTTPException(status_code=503, detail="BD no disponible.") from exc
 
-    if row is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Job '{job_id}' no encontrado.",
-        )
+    if row is None or row["owner_user_id"] != current_user["id"]:
+        raise _JOB_NOT_FOUND
 
     elapsed_sec = None
     if row["started_at"]:
@@ -617,6 +659,7 @@ def delete_study(
     granularity: str = Query(default="daily"),
     horizon:     int = Query(default=5, ge=1, le=252),
     task_type:   str = Query(default="regression"),
+    current_user: dict = Depends(get_current_user),
 ) -> StudyDeleteResponse:
     """
     Destruye el estudio Optuna para el combo dado.
@@ -627,11 +670,12 @@ def delete_study(
     from optuna.storages import RDBStorage  # noqa: PLC0415
     import optuna  # noqa: PLC0415
 
-    study_name = get_study_name(model_name, granularity, horizon, task_type)
+    uid = current_user["id"]
+    study_name = get_study_name(model_name, granularity, horizon, task_type, user_id=uid)
 
-    # Verificar que no hay jobs activos para este combo
+    # Verificar que no hay jobs activos propios para este combo
     try:
-        active = _count_active_for_study(model_name, granularity, horizon, task_type)
+        active = _count_active_for_study(model_name, granularity, horizon, task_type, user_id=uid)
         if active > 0:
             raise HTTPException(
                 status_code=409,
@@ -651,17 +695,19 @@ def delete_study(
         study = optuna.load_study(study_name=study_name, storage=storage)
         n_trials = len(study.trials)
     except Exception as exc:
+        logger.warning("Estudio '%s' no encontrado: %s", study_name, exc, exc_info=True)
         raise HTTPException(
             status_code=404,
-            detail=f"Estudio '{study_name}' no encontrado: {exc}",
+            detail=f"Estudio '{study_name}' no encontrado.",
         ) from exc
 
     try:
         optuna.delete_study(study_name=study_name, storage=RDBStorage(url=_get_storage_url()))
     except Exception as exc:
+        logger.error("Error eliminando estudio '%s': %s", study_name, exc, exc_info=True)
         raise HTTPException(
             status_code=500,
-            detail=f"Error eliminando estudio: {exc}",
+            detail=f"Error eliminando estudio '{study_name}'.",
         ) from exc
 
     logger.info("Estudio '%s' eliminado (%d trials).", study_name, n_trials)
@@ -685,7 +731,10 @@ def delete_study(
         409: {"description": "El job ya está en estado terminal."},
     },
 )
-def cancel_optimization(job_id: str) -> dict:
+def cancel_optimization(
+    job_id: str,
+    current_user: dict = Depends(get_current_user),
+) -> dict:
     """
     Solicita la cancelación cooperativa del job.
 
@@ -693,13 +742,16 @@ def cancel_optimization(job_id: str) -> dict:
     detiene el estudio. El status cambia a 'cancelled' cuando el thread
     lo detecta (puede tardar hasta el tiempo de un trial, máx 5 min).
     """
+    _parse_job_id(job_id)
+
     try:
         row = _get_job_row(job_id)
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        logger.error("cancel_optimization: fallo consultando job %s: %s", job_id, exc, exc_info=True)
+        raise HTTPException(status_code=503, detail="BD no disponible.") from exc
 
-    if row is None:
-        raise HTTPException(status_code=404, detail=f"Job '{job_id}' no encontrado.")
+    if row is None or row["owner_user_id"] != current_user["id"]:
+        raise _JOB_NOT_FOUND
 
     if row["status"] not in ("pending", "running"):
         raise HTTPException(
@@ -710,7 +762,8 @@ def cancel_optimization(job_id: str) -> dict:
     try:
         _update_job(job_id, cancel_requested=True)
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        logger.error("cancel_optimization: fallo actualizando job %s: %s", job_id, exc, exc_info=True)
+        raise HTTPException(status_code=503, detail="BD no disponible.") from exc
 
     return {"job_id": job_id, "message": "Cancelación solicitada. El job se detendrá al terminar el trial actual."}
 
@@ -722,29 +775,30 @@ def cancel_optimization(job_id: str) -> dict:
 @router.get(
     "/optimize/history",
     response_model=List[OptimizeHistoryItem],
-    summary="Historial de jobs de una sesión",
+    summary="Historial de jobs del usuario",
 )
 def optimize_history(
-    session_id: str = Query(description="UUID de sesión del frontend."),
     limit: int      = Query(default=20, ge=1, le=100),
+    current_user: dict = Depends(get_current_user),
 ) -> List[OptimizeHistoryItem]:
-    """Devuelve los últimos `limit` jobs de la sesión, ordenados por started_at desc."""
+    """Devuelve los últimos `limit` jobs del usuario autenticado, ordenados por started_at desc."""
     sql = text(
         """
         SELECT job_id::TEXT, model_name, granularity, horizon, task_type,
                status, n_trials_done, best_sharpe,
                started_at, finished_at
         FROM optuna_jobs
-        WHERE session_id = :sid
+        WHERE owner_user_id = :uid
         ORDER BY started_at DESC
         LIMIT :lim
         """
     )
     try:
         with _engine.connect() as conn:
-            rows = conn.execute(sql, {"sid": session_id, "lim": limit}).fetchall()
+            rows = conn.execute(sql, {"uid": current_user["id"], "lim": limit}).fetchall()
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        logger.error("optimize_history: fallo consultando BD: %s", exc, exc_info=True)
+        raise HTTPException(status_code=503, detail="BD no disponible.") from exc
 
     return [
         OptimizeHistoryItem(
@@ -784,14 +838,28 @@ def get_study_trials(
     granularity: str = Query(default="daily"),
     horizon:     int = Query(default=5, ge=1, le=252),
     task_type:   str = Query(default="regression"),
+    current_user: dict = Depends(get_current_user),
 ) -> StudyTrialsResponse:
-    """Devuelve el historial de trials del estudio para el chart de convergencia."""
+    """Devuelve el historial de trials del estudio para el chart de convergencia.
+
+    Solo LEE: si el estudio no existe todavia no lo crea (evita estudios
+    vacios fantasma por cada combo navegado).
+    """
     try:
-        study = get_or_create_study(model_name, granularity, horizon, task_type, DB_URL)
+        from optuna.storages import RDBStorage  # noqa: PLC0415
+        import optuna  # noqa: PLC0415
+
+        study_name = get_study_name(model_name, granularity, horizon, task_type, user_id=current_user["id"])
+        storage = RDBStorage(url=_get_storage_url())
+        study = optuna.load_study(study_name=study_name, storage=storage)
     except Exception as exc:
+        logger.warning(
+            "get_study_trials: estudio no encontrado para %s/%s/h%d/%s: %s",
+            model_name, granularity, horizon, task_type, exc, exc_info=True,
+        )
         raise HTTPException(
             status_code=404,
-            detail=f"Estudio no encontrado para {model_name}/{granularity}/h{horizon}/{task_type}: {exc}",
+            detail=f"Estudio no encontrado para {model_name}/{granularity}/h{horizon}/{task_type}.",
         ) from exc
 
     trials_data: List[StudyTrialItem] = []
@@ -838,9 +906,11 @@ def get_study_best_params(
     granularity: str = Query(default="daily"),
     horizon:     int = Query(default=5, ge=1, le=252),
     task_type:   str = Query(default="regression"),
+    current_user: dict = Depends(get_current_user),
 ) -> StudyBestParamsResponse:
     """Devuelve los mejores hiperparámetros del estudio para cargar en el editor."""
-    params = get_best_params_from_study(model_name, granularity, horizon, task_type, DB_URL)
+    uid = current_user["id"]
+    params = get_best_params_from_study(model_name, granularity, horizon, task_type, DB_URL, user_id=uid)
     if params is None:
         raise HTTPException(
             status_code=404,
@@ -851,15 +921,22 @@ def get_study_best_params(
             ),
         )
 
+    # Solo LEE: no crear estudio si por alguna razon no se puede cargar
+    # (params ya confirmo que el estudio existe con trials completos).
     try:
-        _study = get_or_create_study(model_name, granularity, horizon, task_type, DB_URL)
+        from optuna.storages import RDBStorage  # noqa: PLC0415
+        import optuna  # noqa: PLC0415
+
+        study_name = get_study_name(model_name, granularity, horizon, task_type, user_id=uid)
+        storage = RDBStorage(url=_get_storage_url())
+        _study = optuna.load_study(study_name=study_name, storage=storage)
         best_val = _study.best_value
         n_trials = len(_study.trials)
         study_name = _study.study_name
     except Exception:
         best_val = 0.0
         n_trials = 0
-        study_name = f"{model_name}_{granularity}_{horizon}d_{task_type}"
+        study_name = get_study_name(model_name, granularity, horizon, task_type, user_id=uid)
 
     return StudyBestParamsResponse(
         study_name=study_name,

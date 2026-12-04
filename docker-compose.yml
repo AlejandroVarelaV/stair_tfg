@@ -1,9 +1,13 @@
 # docker-compose.yml
 # Arquitectura: postgres → migrate (one-shot) → backend → caddy (único puerto público)
-# Uso en el droplet: cp deploy/.env.prod.example .env && nano .env && docker compose up -d
+# Uso en el servidor Hetzner: cp deploy/.env.prod.example .env && nano .env && docker compose up -d
 
 x-backend-build: &backend-build
-  image: stair-backend:latest
+  # Sin BACKEND_IMAGE definida el comportamiento es idéntico al de hoy: imagen
+  # local stair-backend:latest construida con el bloque `build:` de abajo.
+  # Definiendo BACKEND_IMAGE en el .env del servidor se apunta a la imagen
+  # publicada en GHCR. Rollback: borrar esa línea del .env.
+  image: ${BACKEND_IMAGE:-stair-backend:latest}
   build:
     context: .
     dockerfile: deploy/Dockerfile.backend
@@ -53,8 +57,30 @@ services:
       LOG_LEVEL:         ${LOG_LEVEL:-INFO}
       MODEL_DIR:         /app/models
       GROQ_API_KEY:      ${GROQ_API_KEY}
+      ENVIRONMENT:          ${ENVIRONMENT:-production}
+      JWT_SECRET_KEY:       ${JWT_SECRET_KEY}
+      JWT_EXPIRE_MINUTES:   ${JWT_EXPIRE_MINUTES:-30}
+      REFRESH_EXPIRE_DAYS:  ${REFRESH_EXPIRE_DAYS:-7}
+      FRED_API_KEY:         ${FRED_API_KEY}
+      FINNHUB_API_KEY:      ${FINNHUB_API_KEY}
+      ALPHAVANTAGE_API_KEY: ${ALPHAVANTAGE_API_KEY}
+      GOOGLE_CLOUD_PROJECT: ${GOOGLE_CLOUD_PROJECT}
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcp-sa-key.json
+      PASSWORD_RESET_PEPPER:      ${PASSWORD_RESET_PEPPER}
+      PASSWORD_RESET_TTL_MINUTES: ${PASSWORD_RESET_TTL_MINUTES:-10}
+      EMAIL_BACKEND:              ${EMAIL_BACKEND:-console}
+      BREVO_API_KEY:              ${BREVO_API_KEY}
+      EMAIL_SENDER_ADDRESS:       ${EMAIL_SENDER_ADDRESS}
+      EMAIL_SENDER_NAME:          ${EMAIL_SENDER_NAME:-STAIR}
+      EMAIL_REPLY_TO:             ${EMAIL_REPLY_TO}
+      CAPTCHA_PROVIDER:           ${CAPTCHA_PROVIDER:-none}
+      TURNSTILE_SECRET_KEY:       ${TURNSTILE_SECRET_KEY}
+      BACKTEST_DAILY_LIMIT:       ${BACKTEST_DAILY_LIMIT:-10}
+      AI_ANALYSIS_DAILY_LIMIT:    ${AI_ANALYSIS_DAILY_LIMIT:-5}
+      MAX_CONCURRENT_BACKTESTS:   ${MAX_CONCURRENT_BACKTESTS:-1}
     volumes:
       - models_data:/app/models
+      - ./secrets/gcp-sa-key.json:/run/secrets/gcp-sa-key.json:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 15s
@@ -70,6 +96,41 @@ services:
     networks:
       - internal
     # NO ports: — solo alcanzable por Caddy en la red interna
+
+  # ─── Worker de jobs (cola `jobs`, migración 032) ───────────────────────────
+  worker:
+    <<: *backend-build
+    command: python scripts/run_job_worker.py
+    environment:
+      DATABASE_URL:      postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-market_data}
+      ALLOWED_ORIGINS:   ${ALLOWED_ORIGINS:-https://stair-tfg.me,https://www.stair-tfg.me}
+      TRAINING_ENABLED:  ${TRAINING_ENABLED:-false}
+      LOG_LEVEL:         ${LOG_LEVEL:-INFO}
+      MODEL_DIR:         /app/models
+      GROQ_API_KEY:      ${GROQ_API_KEY}
+      ENVIRONMENT:          ${ENVIRONMENT:-production}
+      JWT_SECRET_KEY:       ${JWT_SECRET_KEY}
+      JWT_EXPIRE_MINUTES:   ${JWT_EXPIRE_MINUTES:-30}
+      REFRESH_EXPIRE_DAYS:  ${REFRESH_EXPIRE_DAYS:-7}
+      FRED_API_KEY:         ${FRED_API_KEY}
+      FINNHUB_API_KEY:      ${FINNHUB_API_KEY}
+      ALPHAVANTAGE_API_KEY: ${ALPHAVANTAGE_API_KEY}
+      GOOGLE_CLOUD_PROJECT: ${GOOGLE_CLOUD_PROJECT}
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcp-sa-key.json
+    volumes:
+      - models_data:/app/models
+      - ./secrets/gcp-sa-key.json:/run/secrets/gcp-sa-key.json:ro
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    networks:
+      - internal
+    # NO ports: — el worker no sirve HTTP
 
   # ─── Reverse proxy (único punto de entrada público) ───────────────────────
   caddy:
@@ -97,6 +158,6 @@ networks:
 # ─── Volúmenes persistentes ───────────────────────────────────────────────────
 volumes:
   postgres_data:   # datos de PostgreSQL
-  models_data:     # modelos .pkl subidos por scp al droplet
-  caddy_data:      # certificados Let's Encrypt de Caddy
+  models_data:     # modelos .pkl subidos por scp al servidor
+  caddy_data:      # estado interno de Caddy (el cert estático se monta aparte por bind mount, ver ./caddy/certs)
   caddy_config:    # configuración runtime de Caddy
